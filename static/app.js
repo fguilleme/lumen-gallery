@@ -17,10 +17,29 @@
 
   const MEDIA_TYPES = new Set(['photo', 'video']);
 
-  const SIMILARITY_MODES = new Set(['near', 'content']);
+  const SIMILARITY_MODES = new Set(['near', 'content', 'quality']);
   const SIMILARITY_LABELS = Object.freeze({
     near: 'Photos proches',
     content: 'Contenu similaire',
+    quality: 'À vérifier',
+  });
+  const QUALITY_SENSITIVITIES = new Set(['low', 'medium', 'high']);
+  const QUALITY_GROUP_LABELS = Object.freeze({
+    'quality:blur': 'Flou probable',
+    'quality:exposure': 'Exposition à vérifier',
+  });
+  const QUALITY_NOTICE = 'Suggestions : le flou artistique et les expositions volontaires peuvent être signalés. Une photo peut figurer dans les deux piles. Aucune note ni suppression automatique.';
+  const ANALYSIS_ENDPOINTS = Object.freeze({
+    similarity: Object.freeze({
+      status: '/api/similarity/status',
+      analyze: '/api/similarity/analyze',
+      cancel: '/api/similarity/cancel',
+    }),
+    quality: Object.freeze({
+      status: '/api/quality/status',
+      analyze: '/api/quality/analyze',
+      cancel: '/api/quality/cancel',
+    }),
   });
 
   const QUERY_FIELDS = [
@@ -46,6 +65,23 @@
   function normaliseSimilarity(value) {
     const candidate = typeof value === 'string' ? value.trim() : value;
     return SIMILARITY_MODES.has(candidate) ? candidate : '';
+  }
+
+  function normaliseQualitySensitivity(value) {
+    const candidate = typeof value === 'string' ? value.trim().toLowerCase() : value;
+    return QUALITY_SENSITIVITIES.has(candidate) ? candidate : 'medium';
+  }
+
+  function qualityLabelForGroup(group) {
+    return QUALITY_GROUP_LABELS[group] || 'À vérifier';
+  }
+
+  function analysisManagerForMode(mode = '') {
+    return normaliseSimilarity(mode) === 'quality' ? 'quality' : 'similarity';
+  }
+
+  function analysisEndpointsForMode(mode = '') {
+    return ANALYSIS_ENDPOINTS[analysisManagerForMode(mode)];
   }
 
   function normaliseRating(value) {
@@ -176,8 +212,15 @@
       return null;
     }
     const group = typeof item?.similarity_group === 'string' ? item.similarity_group : '';
-    const prefix = `${selectedMode}:`;
     const size = Number(item?.similarity_size);
+    if (selectedMode === 'quality') {
+      return QUALITY_GROUP_LABELS[group]
+        && Number.isInteger(size)
+        && size >= 1
+        ? group
+        : null;
+    }
+    const prefix = `${selectedMode}:`;
     if (!group.startsWith(prefix) || group.length <= prefix.length) {
       return null;
     }
@@ -185,6 +228,10 @@
       return null;
     }
     return group;
+  }
+
+  function qualityGroupValue(item = {}) {
+    return similarityGroupValue(item, 'quality');
   }
 
   function similaritySectionKey(item = {}, mode = '') {
@@ -203,10 +250,48 @@
 
   function similarityGroupTitle(item = {}, mode = '') {
     const selectedMode = normaliseSimilarity(mode);
-    const label = SIMILARITY_LABELS[selectedMode] || 'Médias similaires';
     const rawSize = Number(item?.similarity_size);
     const size = Number.isInteger(rawSize) && rawSize >= 0 ? rawSize : 0;
+    const label = selectedMode === 'quality'
+      ? (item?.quality_label || qualityLabelForGroup(item?.similarity_group))
+      : SIMILARITY_LABELS[selectedMode] || 'Médias similaires';
     return `${label} · ${size} ${size === 1 ? 'image' : 'images'}`;
+  }
+
+  function qualityEmptyState(payload = {}, catalogueTotal = null) {
+    if (payload?.running === true) {
+      return 'running';
+    }
+    const errors = Array.isArray(payload?.errors)
+      ? payload.errors.filter(Boolean)
+      : Number(payload?.errors) > 0
+        ? ['erreur']
+        : [];
+    if (errors.length) {
+      return 'errors';
+    }
+    const knownCatalogueTotal = Number(catalogueTotal);
+    if (catalogueTotal !== null
+      && catalogueTotal !== undefined
+      && Number.isInteger(knownCatalogueTotal)
+      && knownCatalogueTotal === 0) {
+      return 'no-media';
+    }
+    const analyzed = Number(payload?.analyzed);
+    const cached = Number(payload?.cached);
+    const analyzedCount = Number.isFinite(analyzed) ? analyzed : 0;
+    const cachedCount = Number.isFinite(cached) ? cached : 0;
+    const hasAnalysis = Boolean(payload?.updated_at)
+      || analyzedCount > 0
+      || cachedCount > 0;
+    const total = Number(payload?.total);
+    if (!hasAnalysis) {
+      return 'not-analyzed';
+    }
+    if (payload?.updated_at && Number.isInteger(total) && total === 0 && analyzedCount === 0) {
+      return 'no-media';
+    }
+    return 'zero-candidates';
   }
 
   function buildPhotoQuery(filters = {}) {
@@ -247,10 +332,23 @@
     const similarity = normaliseSimilarity(filters.similarity);
     if (similarity) {
       pairs.push(`similarity=${encodeURIComponent(similarity)}`);
-      const group = typeof filters.similarityGroup === 'string' ? filters.similarityGroup : '';
-      if (new RegExp(`^${similarity}:[1-9][0-9]*$`).test(group)) {
+      if (similarity === 'quality') {
+        pairs.push(`quality_sensitivity=${encodeURIComponent(normaliseQualitySensitivity(
+          filters.qualitySensitivity ?? filters.quality_sensitivity,
+        ))}`);
+      }
+      const group = typeof filters.similarityGroup === 'string'
+        ? filters.similarityGroup
+        : typeof filters.similarity_group === 'string'
+          ? filters.similarity_group
+          : '';
+      const groupPattern = similarity === 'quality'
+        ? /^quality:(?:blur|exposure)$/
+        : new RegExp(`^${similarity}:[1-9][0-9]*$`);
+      const similarityView = filters.similarityView ?? filters.similarity_view;
+      if (groupPattern.test(group)) {
         pairs.push(`similarity_group=${encodeURIComponent(group)}`);
-      } else if (filters.similarityView === 'stacks') {
+      } else if (similarityView === 'stacks') {
         pairs.push('similarity_view=stacks');
       }
     }
@@ -759,9 +857,16 @@
     sessionPresentation,
     buildExifRows,
     normaliseSimilarity,
+    normaliseQualitySensitivity,
+    qualityLabelForGroup,
+    analysisManagerForMode,
+    analysisEndpointsForMode,
+    similarityGroupValue,
+    qualityGroupValue,
     similaritySectionKey,
     similarityGroupBoundary,
     similarityGroupTitle,
+    qualityEmptyState,
     shareFileName,
     shareFileType,
     isRawMedia,
@@ -792,22 +897,38 @@
     stackReturn: null,
     mediaContract: null,
     total: null,
+    catalogueTotal: null,
     offset: 0,
     hasMore: false,
     photosRequest: null,
     photosSequence: 0,
     facetsRequest: null,
     facetsSequence: 0,
+    catalogueRequest: null,
+    catalogueSequence: 0,
     statusRequest: null,
     statusSequence: 0,
     statusTimer: null,
     statusRunning: null,
-    similarityStatusRequest: null,
-    similarityStatusSequence: 0,
-    similarityStatusTimer: null,
-    similarityRunning: null,
-    similarityStatus: null,
-    similarityCancelRequested: false,
+    analysisViewManager: 'similarity',
+    analysis: {
+      similarity: {
+        request: null,
+        sequence: 0,
+        timer: null,
+        running: null,
+        status: null,
+        cancelRequested: false,
+      },
+      quality: {
+        request: null,
+        sequence: 0,
+        timer: null,
+        running: null,
+        status: null,
+        cancelRequested: false,
+      },
+    },
     deletionSummaryRequest: null,
     deletionSummarySequence: 0,
     deletionSummaryTimer: null,
@@ -885,6 +1006,9 @@
     ratingFilter: document.getElementById('rating-filter'),
     deletionStatusFilter: document.getElementById('deletion-status-filter'),
     similaritySelect: document.getElementById('similarity-select'),
+    qualitySensitivityField: document.getElementById('quality-sensitivity-field'),
+    qualitySensitivity: document.getElementById('quality-sensitivity'),
+    qualityNotice: document.getElementById('quality-notice'),
     similarityAnalyze: document.getElementById('similarity-analyze'),
     similarityCancel: document.getElementById('similarity-cancel'),
     similarityStatus: document.getElementById('similarity-status'),
@@ -910,6 +1034,9 @@
     gallery: document.getElementById('gallery-grid'),
     galleryLoading: document.getElementById('gallery-loading'),
     galleryEmpty: document.getElementById('gallery-empty'),
+    galleryEmptyEyebrow: document.getElementById('gallery-empty-eyebrow'),
+    galleryEmptyTitle: document.getElementById('gallery-empty-title'),
+    galleryEmptyDescription: document.getElementById('gallery-empty-description'),
     galleryError: document.getElementById('gallery-error'),
     galleryErrorText: document.getElementById('gallery-error-text'),
     loadMore: document.getElementById('load-more'),
@@ -1027,24 +1154,40 @@
     [
       state.photosRequest,
       state.facetsRequest,
+      state.catalogueRequest,
       state.statusRequest,
-      state.similarityStatusRequest,
+      ...Object.values(state.analysis).map((analysis) => analysis.request),
       state.deletionSummaryRequest,
       state.lightboxRequest,
     ]
       .filter(Boolean)
       .forEach((controller) => controller.abort());
-    stopSimilarityPolling();
+    Object.keys(state.analysis).forEach((manager) => {
+      stopAnalysisPolling(manager);
+      const analysis = state.analysis[manager];
+      analysis.sequence += 1;
+      analysis.request = null;
+      analysis.cancelRequested = false;
+    });
     if (state.deletionSummaryTimer !== null) {
       window.clearTimeout(state.deletionSummaryTimer);
       state.deletionSummaryTimer = null;
     }
     state.photosSequence += 1;
     state.facetsSequence += 1;
+    state.catalogueSequence += 1;
     state.statusSequence += 1;
-    state.similarityStatusSequence += 1;
     state.deletionSummarySequence += 1;
     state.lightboxSequence += 1;
+  }
+
+  function resetAnalysisState() {
+    Object.values(state.analysis).forEach((analysis) => {
+      analysis.running = null;
+      analysis.status = null;
+      analysis.cancelRequested = false;
+    });
+    state.analysisViewManager = currentAnalysisManager();
   }
 
   function showLogin(message = '') {
@@ -1053,9 +1196,8 @@
     state.authenticated = false;
     state.sessionLabel = 'connecté';
     stopStatusPolling();
-    state.similarityRunning = null;
-    state.similarityStatus = null;
-    state.similarityCancelRequested = false;
+    resetAnalysisState();
+    state.catalogueTotal = null;
     if (dom.lightbox.open || dom.lightbox.hasAttribute('open')) {
       closeLightbox();
     }
@@ -1076,17 +1218,52 @@
     setHidden(dom.logoutButton, presentation.hideLogout);
     setMessage(dom.loginError, '');
     setUploadExpanded(false);
+    updateQualityModeUi();
+    switchAnalysisView(currentAnalysisManager());
     dom.galleryErrorText.textContent = '';
     dom.sessionStatus.textContent = state.sessionLabel;
     dom.sessionStatus.classList.add('is-connected');
     void loadFacets();
     void loadPhotos({ reset: true });
     void refreshStatus();
-    void refreshSimilarityStatus();
+    void refreshAnalysisStatus();
     void refreshDeletionSummary();
   }
 
+  function isQualityMode() {
+    return normaliseSimilarity(dom.similaritySelect?.value) === 'quality';
+  }
+
+  function updateQualityModeUi() {
+    const quality = isQualityMode();
+    if (dom.qualitySensitivity) {
+      const current = normaliseQualitySensitivity(dom.qualitySensitivity.value);
+      dom.qualitySensitivity.value = current;
+    }
+    setHidden(dom.qualitySensitivityField, !quality);
+    setHidden(dom.qualityNotice, !quality);
+    if (dom.qualityNotice && quality) {
+      dom.qualityNotice.textContent = QUALITY_NOTICE;
+    }
+  }
+
+  function analysisStateForManager(manager = state.analysisViewManager) {
+    return state.analysis[manager] || state.analysis.similarity;
+  }
+
+  function currentAnalysisManager() {
+    return analysisManagerForMode(dom.similaritySelect?.value || '');
+  }
+
+  function switchAnalysisView(manager = currentAnalysisManager()) {
+    const next = manager === 'quality' ? 'quality' : 'similarity';
+    state.analysisViewManager = next;
+    const analysis = analysisStateForManager(next);
+    renderAnalysisStatus(analysis.status || {}, next);
+  }
+
   function currentFilters() {
+    const similarity = dom.similaritySelect?.value || '';
     return {
       q: dom.searchInput?.value || '',
       directory: dom.directorySelect.value,
@@ -1102,7 +1279,10 @@
       importedOnly: dom.importedOnlyFilter.checked,
       rating: dom.ratingFilter.value,
       deletionStatus: dom.deletionStatusFilter.value,
-      similarity: dom.similaritySelect?.value || '',
+      similarity,
+      qualitySensitivity: isQualityMode()
+        ? normaliseQualitySensitivity(dom.qualitySensitivity?.value)
+        : 'medium',
       similarityView: state.activeGroup ? '' : 'stacks',
       similarityGroup: state.activeGroup,
       offset: state.offset,
@@ -1128,6 +1308,9 @@
     if (dom.similaritySelect) {
       dom.similaritySelect.value = '';
     }
+    if (dom.qualitySensitivity) {
+      dom.qualitySensitivity.value = 'medium';
+    }
     dom.directorySelect.value = '';
     dom.cameraSelect.value = '';
     dom.lensSelect.value = '';
@@ -1142,6 +1325,7 @@
     clearGroupContext();
     clearFiltersForImportedOnly();
     dom.importedOnlyFilter.checked = true;
+    updateQualityModeUi();
     updateFilterCount();
   }
 
@@ -1161,6 +1345,10 @@
     if (similarity && dom.similaritySelect) {
       dom.similaritySelect.value = similarity;
     }
+    if (dom.qualitySensitivity && similarity === 'quality') {
+      dom.qualitySensitivity.value = normaliseQualitySensitivity(params.get('quality_sensitivity'));
+    }
+    updateQualityModeUi();
   }
 
   function updateFilterCount() {
@@ -1170,6 +1358,7 @@
       dom.ratingFilter.value,
       dom.deletionStatusFilter.value,
       dom.similaritySelect?.value || '',
+      isQualityMode() ? normaliseQualitySensitivity(dom.qualitySensitivity?.value) : '',
       dom.directorySelect.value,
       dom.cameraSelect.value,
       dom.lensSelect.value,
@@ -1193,6 +1382,49 @@
     } else if (stateName === 'loading') {
       dom.gallery.setAttribute('aria-busy', 'true');
     }
+  }
+
+  function renderQualityEmptyState() {
+    if (!isQualityMode() || !dom.galleryEmpty) {
+      return;
+    }
+    const status = analysisStateForManager('quality').status || {};
+    const emptyState = qualityEmptyState(status, state.catalogueTotal);
+    const copy = {
+      'not-analyzed': {
+        eyebrow: 'Revue qualité',
+        title: 'Analyse nécessaire',
+        description: 'Lancez « Analyser » pour rechercher les photos floues ou dont l’exposition est à vérifier.',
+      },
+      running: {
+        eyebrow: 'Revue qualité',
+        title: 'Analyse en cours',
+        description: 'Les piles seront disponibles lorsque l’analyse aura été traitée.',
+      },
+      'zero-candidates': {
+        eyebrow: 'Revue qualité',
+        title: 'Aucun candidat à vérifier',
+        description: 'L’analyse est terminée. Aucun flou ou problème d’exposition ne ressort avec cette sensibilité.',
+      },
+      'no-media': {
+        eyebrow: 'Aucun média à analyser',
+        title: 'L’archive est vide.',
+        description: 'Importez des photos ou vidéos ci-dessus pour commencer la revue qualité.',
+      },
+      errors: {
+        eyebrow: 'Revue qualité',
+        title: 'Analyse incomplète',
+        description: 'L’analyse a rencontré des erreurs. Consultez le statut ci-dessus avant de relancer l’action.',
+      },
+    }[emptyState];
+    if (!copy) {
+      return;
+    }
+    dom.galleryEmpty.dataset.qualityState = emptyState;
+    if (dom.galleryEmptyEyebrow) dom.galleryEmptyEyebrow.textContent = copy.eyebrow;
+    if (dom.galleryEmptyTitle) dom.galleryEmptyTitle.textContent = copy.title;
+    if (dom.galleryEmptyDescription) dom.galleryEmptyDescription.textContent = copy.description;
+    dom.galleryEmpty.classList.toggle('gallery-state--quality-error', emptyState === 'errors');
   }
 
   function updateGalleryMasonry() {
@@ -1708,14 +1940,23 @@
     window.requestAnimationFrame(restore);
   }
 
+  function stackEntryLabel(entry, mode = normaliseSimilarity(dom.similaritySelect?.value)) {
+    return mode === 'quality'
+      ? (entry.quality_label || qualityLabelForGroup(entry.similarity_group))
+      : SIMILARITY_LABELS[mode] || 'Médias similaires';
+  }
+
   function makeStackCard(entry) {
+    const mode = normaliseSimilarity(dom.similaritySelect?.value);
+    const label = stackEntryLabel(entry, mode);
     const card = textElement('article', 'photo-card stack-card');
     card.dataset.similarityGroup = entry.similarity_group;
     card.dataset.stackSize = String(entry.similarity_size);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'photo-card__open stack-card__open';
-    button.setAttribute('aria-label', `Ouvrir le groupe de ${entry.similarity_size} images`);
+    const safeSize = Number.isInteger(Number(entry.similarity_size)) ? Number(entry.similarity_size) : 0;
+    button.setAttribute('aria-label', `Ouvrir la pile « ${label} » (${safeSize} ${safeSize === 1 ? 'image' : 'images'})`);
     button.addEventListener('click', () => { void openStack(entry, button); });
     const frame = textElement('span', 'photo-card__frame stack-card__frame');
     frame.style.aspectRatio = String(getPhotoAspectRatio(entry));
@@ -1727,7 +1968,7 @@
       layer.style.setProperty('--stack-depth', depth);
       const image = document.createElement('img');
       image.className = 'photo-card__image';
-      image.alt = depth === 0 ? (cover.name || 'Photo de couverture du groupe') : '';
+      image.alt = depth === 0 ? (cover.name || label) : '';
       image.loading = 'lazy';
       image.decoding = 'async';
       image.addEventListener('load', scheduleGalleryLayout, { once: true });
@@ -1736,11 +1977,11 @@
       layer.append(image);
       frame.append(layer);
     });
-    frame.append(textElement('span', 'stack-card__count', `${entry.similarity_size} images`));
+    frame.append(textElement('span', 'stack-card__count', `${safeSize} ${safeSize === 1 ? 'image' : 'images'}`));
     button.append(frame);
     const footer = textElement('div', 'photo-card__footer');
-    footer.append(textElement('h3', 'photo-card__name', 'Ouvrir le groupe'));
-    footer.append(textElement('span', 'stack-card__label', SIMILARITY_LABELS[normaliseSimilarity(dom.similaritySelect?.value)] || 'Médias similaires'));
+    footer.append(textElement('h3', 'photo-card__name', mode === 'quality' ? label : 'Ouvrir le groupe'));
+    footer.append(textElement('span', 'stack-card__label', label));
     card.append(button, footer);
     return card;
   }
@@ -1755,6 +1996,17 @@
     });
     updateResultsMeta();
     if (state.entries.length === 0) {
+      if (isQualityMode()) {
+        renderQualityEmptyState();
+      } else {
+        dom.galleryEmpty?.removeAttribute('data-quality-state');
+        dom.galleryEmpty?.classList.remove('gallery-state--quality-error');
+        if (dom.galleryEmptyEyebrow) dom.galleryEmptyEyebrow.textContent = 'Aucun média à afficher';
+        if (dom.galleryEmptyTitle) dom.galleryEmptyTitle.textContent = 'La lumière attend son entrée.';
+        if (dom.galleryEmptyDescription) {
+          dom.galleryEmptyDescription.innerHTML = 'Importez des photos ou vidéos ci-dessus ou vérifiez que le dossier <code>PHOTO_ROOT</code> est configuré côté serveur.';
+        }
+      }
       showGalleryState('empty');
     } else {
       showGalleryState('grid');
@@ -1791,6 +2043,9 @@
 
     try {
       const filters = currentFilters();
+      if (isQualityMode() && reset && !state.activeGroup) {
+        void loadQualityCatalogueCount();
+      }
       const query = buildPhotoQuery(filters);
       const payload = await fetchJson(`/api/photos?${query}`, { signal: controller.signal });
       if (sequence !== state.photosSequence || controller.signal.aborted) {
@@ -1800,6 +2055,9 @@
         ? payload.items.map(withNormalisedRating)
         : [];
       const reportedTotal = finiteNumber(payload?.total);
+      if (!isQualityMode() && !state.activeGroup && reportedTotal !== null) {
+        state.catalogueTotal = reportedTotal;
+      }
       if (state.activeGroup && reportedTotal !== null) {
         while (incoming.length < reportedTotal) {
           const moreQuery = buildPhotoQuery({ ...filters, offset: incoming.length, limit: 200 });
@@ -1934,6 +2192,49 @@
     }
   }
 
+  async function loadQualityCatalogueCount() {
+    if (!state.authenticated || !isQualityMode()) {
+      return;
+    }
+    if (state.catalogueRequest) {
+      state.catalogueRequest.abort();
+    }
+    const controller = new AbortController();
+    state.catalogueRequest = controller;
+    const sequence = ++state.catalogueSequence;
+    try {
+      const filters = currentFilters();
+      const query = buildPhotoQuery({
+        ...filters,
+        similarity: '',
+        similarityView: '',
+        similarityGroup: null,
+        qualitySensitivity: 'medium',
+        offset: 0,
+        limit: 1,
+      });
+      const payload = await fetchJson(`/api/photos?${query}`, { signal: controller.signal });
+      if (sequence !== state.catalogueSequence || controller.signal.aborted) {
+        return;
+      }
+      const total = finiteNumber(payload?.total);
+      if (total !== null) {
+        state.catalogueTotal = total;
+        if (isQualityMode() && state.entries.length === 0) {
+          renderQualityEmptyState();
+          showGalleryState('empty');
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && sequence === state.catalogueSequence && state.catalogueTotal === null) {
+        state.catalogueTotal = null;
+      }
+    } finally {
+      if (state.catalogueRequest === controller) {
+        state.catalogueRequest = null;
+      }
+    }
+  }
   function renderStatus(payload) {
     const running = Boolean(payload?.running);
     const processed = finiteNumber(payload?.processed);
@@ -1973,12 +2274,30 @@
     return value === null || value < 0 ? fallback : value;
   }
 
-  function similarityHasResult(payload = {}) {
+  function analysisHasResult(payload = {}, manager = 'similarity') {
     const groups = payload?.groups && typeof payload.groups === 'object' ? payload.groups : {};
+    if (manager === 'quality') {
+      const categories = payload?.categories && typeof payload.categories === 'object'
+        ? payload.categories
+        : {};
+      const categoryHasResult = Object.values(categories).some((value) => {
+        if (Array.isArray(value)) return value.length > 0;
+        const number = Number(value);
+        return Number.isFinite(number) && number > 0;
+      });
+      return similarityNumber(payload, 'analyzed') > 0
+        || similarityNumber(payload, 'cached') > 0
+        || categoryHasResult
+        || Boolean(payload?.updated_at);
+    }
     return similarityNumber(payload, 'analyzed') > 0
       || similarityNumber(payload, 'cached') > 0
       || similarityNumber(groups, 'near') > 0
       || similarityNumber(groups, 'content') > 0;
+  }
+
+  function similarityHasResult(payload = {}) {
+    return analysisHasResult(payload, 'similarity');
   }
 
   function similarityErrorSummary(errors) {
@@ -1989,7 +2308,12 @@
     return ` · ${messages.join(' · ')}`;
   }
 
-  function renderSimilarityStatus(payload = {}) {
+  function isAnalysisManagerActive(manager) {
+    return manager === state.analysisViewManager && manager === currentAnalysisManager();
+  }
+
+  function renderAnalysisStatus(payload = {}, manager = state.analysisViewManager) {
+    const analysis = analysisStateForManager(manager);
     const running = Boolean(payload.running);
     const errors = similarityErrors(payload);
     const processed = similarityNumber(payload, 'processed');
@@ -1997,11 +2321,15 @@
     const cached = similarityNumber(payload, 'cached');
     const analyzed = similarityNumber(payload, 'analyzed');
     const cancelled = payload.cancelled === true;
-    state.similarityRunning = running;
-    state.similarityStatus = payload;
+    analysis.running = running;
+    analysis.status = payload;
+
+    if (!isAnalysisManagerActive(manager)) {
+      return;
+    }
 
     if (dom.similarityAnalyze) {
-      dom.similarityAnalyze.textContent = similarityHasResult(payload)
+      dom.similarityAnalyze.textContent = analysisHasResult(payload, manager)
         ? 'Actualiser l’analyse'
         : 'Analyser';
       dom.similarityAnalyze.disabled = running;
@@ -2021,12 +2349,13 @@
       return;
     }
 
+    const prefix = manager === 'quality' ? 'Analyse qualité' : 'Analyse';
     let message = '';
     let kind = 'info';
     if (running) {
       message = total === null
-        ? `Analyse en cours · ${processed} traité${processed === 1 ? '' : 's'}`
-        : `Analyse en cours · ${processed} / ${total}`;
+        ? `${prefix} en cours · ${processed} traité${processed === 1 ? '' : 's'}`
+        : `${prefix} en cours · ${processed} / ${total}`;
       if (cached > 0) {
         message += ` · ${cached} en cache`;
       }
@@ -2035,64 +2364,76 @@
       }
     } else if (errors.length) {
       kind = 'error';
-      message = `Analyse terminée avec ${errors.length} erreur${errors.length === 1 ? '' : 's'}${similarityErrorSummary(errors)}`;
+      message = `${prefix} terminée avec ${errors.length} erreur${errors.length === 1 ? '' : 's'}${similarityErrorSummary(errors)}`;
     } else if (cancelled) {
-      message = `Analyse interrompue · ${analyzed} analysé${analyzed === 1 ? '' : 's'}`;
-    } else if (analyzed > 0) {
+      message = `${prefix} interrompue · ${analyzed} analysé${analyzed === 1 ? '' : 's'}`;
+    } else if (analyzed > 0 || (manager === 'quality' && payload.updated_at)) {
       kind = 'success';
-      message = `Analyse prête · ${analyzed} analysé${analyzed === 1 ? '' : 's'}`;
-    } else if (payload.updated_at) {
-      message = 'Analyse terminée sans résultat.';
+      message = manager === 'quality' && analyzed === 0
+        ? 'Analyse qualité terminée sans candidat.'
+        : `${prefix} prête · ${analyzed} analysé${analyzed === 1 ? '' : 's'}`;
+    } else if (manager === 'quality') {
+      message = 'Analyse qualité non lancée.';
     } else {
       message = 'Analyse en attente.';
     }
     setMessage(dom.similarityStatus, message, kind);
-  }
-
-  function stopSimilarityPolling() {
-    if (state.similarityStatusTimer !== null) {
-      window.clearTimeout(state.similarityStatusTimer);
-      state.similarityStatusTimer = null;
+    if (manager === 'quality' && state.entries.length === 0) {
+      renderQualityEmptyState();
+      showGalleryState('empty');
     }
   }
 
-  function scheduleSimilarityPoll() {
-    stopSimilarityPolling();
-    if (!state.authenticated || state.similarityRunning !== true) {
+  function stopAnalysisPolling(manager = state.analysisViewManager) {
+    const analysis = analysisStateForManager(manager);
+    if (analysis.timer !== null) {
+      window.clearTimeout(analysis.timer);
+      analysis.timer = null;
+    }
+  }
+
+  function scheduleAnalysisPoll(manager = state.analysisViewManager) {
+    stopAnalysisPolling(manager);
+    const analysis = analysisStateForManager(manager);
+    if (!state.authenticated || analysis.running !== true) {
       return;
     }
-    state.similarityStatusTimer = window.setTimeout(() => {
-      state.similarityStatusTimer = null;
-      void refreshSimilarityStatus({ poll: true });
+    analysis.timer = window.setTimeout(() => {
+      analysis.timer = null;
+      void refreshAnalysisStatus({ poll: true, manager });
     }, SIMILARITY_POLL_INTERVAL);
   }
 
-  async function refreshSimilarityStatus({ poll = false } = {}) {
+  async function refreshAnalysisStatus({ poll = false, manager = currentAnalysisManager() } = {}) {
+    const selectedManager = manager === 'quality' ? 'quality' : 'similarity';
     if (!state.authenticated || (!dom.similarityStatus && !dom.similarityAnalyze && !dom.similarityCancel)) {
       return;
     }
-    if (state.similarityStatusRequest) {
-      state.similarityStatusRequest.abort();
+    const analysis = analysisStateForManager(selectedManager);
+    if (analysis.request) {
+      analysis.request.abort();
     }
     const controller = new AbortController();
-    state.similarityStatusRequest = controller;
-    const sequence = ++state.similarityStatusSequence;
-    const wasRunning = state.similarityRunning === true;
+    analysis.request = controller;
+    const sequence = ++analysis.sequence;
+    const wasRunning = analysis.running === true;
     try {
-      const payload = await fetchJson('/api/similarity/status', { signal: controller.signal });
-      if (sequence !== state.similarityStatusSequence || controller.signal.aborted) {
+      const endpoint = analysisEndpointsForMode(selectedManager === 'quality' ? 'quality' : 'near').status;
+      const payload = await fetchJson(endpoint, { signal: controller.signal });
+      if (sequence !== analysis.sequence || controller.signal.aborted) {
         return;
       }
       const running = Boolean(payload?.running);
-      const cancelRequested = state.similarityCancelRequested;
-      renderSimilarityStatus(payload || {});
+      const cancelRequested = analysis.cancelRequested;
+      renderAnalysisStatus(payload || {}, selectedManager);
       if (running) {
-        scheduleSimilarityPoll();
+        scheduleAnalysisPoll(selectedManager);
       } else {
-        stopSimilarityPolling();
-        state.similarityCancelRequested = false;
+        stopAnalysisPolling(selectedManager);
+        analysis.cancelRequested = false;
         if (
-          wasRunning
+          isAnalysisManagerActive(selectedManager)
+          && wasRunning
           && !cancelRequested
           && payload?.cancelled !== true
           && normaliseSimilarity(dom.similaritySelect?.value)
@@ -2101,50 +2442,72 @@
         }
       }
     } catch (error) {
-      if (controller.signal.aborted || sequence !== state.similarityStatusSequence) {
+      if (controller.signal.aborted || sequence !== analysis.sequence) {
         return;
       }
-      setMessage(
-        dom.similarityStatus,
-        displayErrorMessage(error, 'Le statut de similarité est indisponible.'),
-        'error',
-      );
-      if (state.similarityRunning === true) {
-        scheduleSimilarityPoll();
+      if (isAnalysisManagerActive(selectedManager)) {
+        setMessage(
+          dom.similarityStatus,
+          displayErrorMessage(error, selectedManager === 'quality'
+            ? 'Le statut de la revue qualité est indisponible.'
+            : 'Le statut de similarité est indisponible.'),
+          'error',
+        );
+        if (selectedManager === 'quality') {
+          analysis.status = {
+            ...(analysis.status || {}),
+            running: false,
+            errors: [errorValue(error)],
+          };
+          if (state.entries.length === 0) {
+            renderQualityEmptyState();
+            showGalleryState('empty');
+          }
+        }
+      }
+      if (analysis.running === true) {
+        scheduleAnalysisPoll(selectedManager);
       } else if (!poll) {
-        stopSimilarityPolling();
+        stopAnalysisPolling(selectedManager);
       }
     } finally {
-      if (state.similarityStatusRequest === controller) {
-        state.similarityStatusRequest = null;
+      if (analysis.request === controller) {
+        analysis.request = null;
       }
     }
   }
 
   async function startSimilarityAnalysis() {
-    if (!dom.similarityAnalyze || dom.similarityAnalyze.disabled || state.similarityRunning === true) {
+    const manager = currentAnalysisManager();
+    const analysis = analysisStateForManager(manager);
+    if (!dom.similarityAnalyze || dom.similarityAnalyze.disabled || analysis.running === true) {
       return;
     }
-    state.similarityCancelRequested = false;
+    analysis.cancelRequested = false;
     dom.similarityAnalyze.disabled = true;
     dom.similarityAnalyze.setAttribute('aria-busy', 'true');
-    setMessage(dom.similarityStatus, 'Analyse en cours…', 'info');
+    if (isAnalysisManagerActive(manager)) {
+      setMessage(dom.similarityStatus, manager === 'quality' ? 'Analyse qualité en cours…' : 'Analyse en cours…', 'info');
+    }
     try {
-      await fetchJson('/api/similarity/analyze', { method: 'POST' });
-      state.similarityRunning = true;
-      renderSimilarityStatus({ ...(state.similarityStatus || {}), running: true, cancelled: false });
-      scheduleSimilarityPoll();
-      await refreshSimilarityStatus();
+      const endpoint = analysisEndpointsForMode(manager === 'quality' ? 'quality' : 'near').analyze;
+      await fetchJson(endpoint, { method: 'POST' });
+      analysis.running = true;
+      renderAnalysisStatus({ ...(analysis.status || {}), running: true, cancelled: false }, manager);
+      scheduleAnalysisPoll(manager);
+      await refreshAnalysisStatus({ manager });
     } catch (error) {
-      state.similarityRunning = false;
-      setMessage(dom.similarityStatus, displayErrorMessage(error, 'L’analyse n’a pas pu démarrer.'), 'error');
-      if (dom.similarityCancel) {
-        dom.similarityCancel.hidden = true;
-        dom.similarityCancel.disabled = true;
-        dom.similarityCancel.removeAttribute('aria-busy');
+      analysis.running = false;
+      if (isAnalysisManagerActive(manager)) {
+        setMessage(dom.similarityStatus, displayErrorMessage(error, 'L’analyse n’a pas pu démarrer.'), 'error');
+        if (dom.similarityCancel) {
+          dom.similarityCancel.hidden = true;
+          dom.similarityCancel.disabled = true;
+          dom.similarityCancel.removeAttribute('aria-busy');
+        }
       }
     } finally {
-      if (state.similarityRunning !== true) {
+      if (analysis.running !== true && isAnalysisManagerActive(manager)) {
         dom.similarityAnalyze.disabled = false;
         dom.similarityAnalyze.removeAttribute('aria-busy');
       }
@@ -2152,21 +2515,28 @@
   }
 
   async function cancelSimilarityAnalysis() {
-    if (!dom.similarityCancel || dom.similarityCancel.disabled || state.similarityRunning !== true) {
+    const manager = currentAnalysisManager();
+    const analysis = analysisStateForManager(manager);
+    if (!dom.similarityCancel || dom.similarityCancel.disabled || analysis.running !== true) {
       return;
     }
-    state.similarityCancelRequested = true;
+    analysis.cancelRequested = true;
     dom.similarityCancel.disabled = true;
     dom.similarityCancel.setAttribute('aria-busy', 'true');
     try {
-      await fetchJson('/api/similarity/cancel', { method: 'POST' });
-      await refreshSimilarityStatus();
+      const endpoint = analysisEndpointsForMode(manager === 'quality' ? 'quality' : 'near').cancel;
+      await fetchJson(endpoint, { method: 'POST' });
+      await refreshAnalysisStatus({ manager });
     } catch (error) {
-      state.similarityCancelRequested = false;
-      dom.similarityCancel.disabled = false;
-      setMessage(dom.similarityStatus, displayErrorMessage(error, 'L’arrêt de l’analyse a échoué.'), 'error');
+      analysis.cancelRequested = false;
+      if (isAnalysisManagerActive(manager)) {
+        dom.similarityCancel.disabled = false;
+        setMessage(dom.similarityStatus, displayErrorMessage(error, 'L’arrêt de l’analyse a échoué.'), 'error');
+      }
     } finally {
-      dom.similarityCancel.removeAttribute('aria-busy');
+      if (isAnalysisManagerActive(manager)) {
+        dom.similarityCancel.removeAttribute('aria-busy');
+      }
     }
   }
 
@@ -3612,12 +3982,22 @@
   }
 
   function onFilterChanged(event) {
+    const previousManager = state.analysisViewManager;
     clearGroupContext();
     if (event?.target === dom.importedOnlyFilter && dom.importedOnlyFilter.checked) {
       clearFiltersForImportedOnly();
     }
+    if (event?.target === dom.similaritySelect && !isQualityMode() && dom.qualitySensitivity) {
+      dom.qualitySensitivity.value = 'medium';
+    }
+    updateQualityModeUi();
+    const nextManager = currentAnalysisManager();
+    switchAnalysisView(nextManager);
     updateFilterCount();
     void loadPhotos({ reset: true });
+    if (previousManager !== nextManager || event?.target === dom.similaritySelect) {
+      void refreshAnalysisStatus({ manager: nextManager });
+    }
   }
 
   function onViewportResize() {
@@ -3655,6 +4035,7 @@
     dom.importedOnlyFilter.addEventListener('change', onFilterChanged);
     dom.filtersForm.addEventListener('change', onFilterChanged);
     dom.similaritySelect?.addEventListener('change', onFilterChanged);
+    dom.qualitySensitivity?.addEventListener('change', onFilterChanged);
     dom.groupBack?.addEventListener('click', backToStacks);
     dom.similarityAnalyze?.addEventListener('click', () => {
       void startSimilarityAnalysis();

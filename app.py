@@ -29,6 +29,7 @@ from gallery.db import (
 )
 from gallery.exif import SUPPORTED_EXTENSIONS, ExifTool
 from gallery.media import MediaCache, MediaConversionError, MediaNotFound, resolve_photo_path
+from gallery.quality import QualityManager
 from gallery.scanner import ScanManager
 from gallery.similarity import SimilarityManager
 
@@ -132,7 +133,7 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
     media_type = str(row.get("media_type") or "photo")
     parent = directory_parent(str(row["relative_path"]))
     root = str(row["root_path"])
-    return {
+    result = {
         "id": photo_id,
         "name": str(row["name"]),
         "directory": directory_token(root, parent),
@@ -160,6 +161,30 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
         "download_url": f"/api/photos/{photo_id}/download",
         "stream_url": f"/api/photos/{photo_id}/stream" if media_type == "video" else None,
     }
+    # Quality fields are additive and only appear on rows annotated by the
+    # quality view; ordinary catalogue responses keep their existing shape.
+    if "quality_flags" in row:
+        result["quality_flags"] = list(row.get("quality_flags") or [])
+    if "quality_metrics" in row:
+        result["quality_metrics"] = dict(row.get("quality_metrics") or {})
+    if "quality_group" in row:
+        result["quality_group"] = row.get("quality_group")
+    if "quality_label" in row:
+        result["quality_label"] = str(row["quality_label"])
+    return result
+
+
+def _quality_group_tokens(row: dict[str, Any]) -> list[str]:
+    groups = [str(value) for value in (row.get("quality_groups") or [])]
+    if groups:
+        return groups
+    flags = set(str(value) for value in (row.get("quality_flags") or []))
+    derived: list[str] = []
+    if "blur" in flags:
+        derived.append("quality:blur")
+    if flags.intersection({"dark", "bright"}):
+        derived.append("quality:exposure")
+    return derived
 
 
 def _safe_original_name(filename: str | None) -> str:
@@ -261,7 +286,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.lumen_scanner = scanner
     app.state.lumen_media = media
     similarity_manager = SimilarityManager(settings, database, media)
+    quality_manager = QualityManager(settings, database, media)
     app.state.lumen_similarity = similarity_manager
+    app.state.lumen_quality = quality_manager
 
     def require_session(request: Request) -> None:
         if not settings.auth_required:
@@ -373,8 +400,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         similarity_manager.cancel()
         return similarity_manager.snapshot()
 
+    @app.get("/api/quality/status")
+    def quality_status(_: None = Depends(require_session)) -> dict[str, Any]:
+        return quality_manager.snapshot()
+
+    @app.post("/api/quality/analyze", dependencies=[Depends(_check_state_change)])
+    def quality_analyze(_: None = Depends(require_session)) -> dict[str, Any]:
+        started = quality_manager.start()
+        return {"started": started, **quality_manager.snapshot()}
+
+    @app.post("/api/quality/cancel", dependencies=[Depends(_check_state_change)])
+    def quality_cancel(_: None = Depends(require_session)) -> dict[str, Any]:
+        quality_manager.cancel()
+        return quality_manager.snapshot()
+
     @app.get("/api/photos")
     def photos(
+        request: Request,
         q: str | None = None,
         camera: str | None = None,
         lens: str | None = None,
@@ -382,9 +424,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         media_type: Literal["photo", "video"] | None = Query(None),
         imported_only: bool = Query(False),
         directory: str | None = Query(None),
-        similarity: Literal["near", "content"] | None = Query(None),
+        similarity: Literal["near", "content", "quality"] | None = Query(None),
         similarity_view: Literal["stacks"] | None = Query(None),
         similarity_group: str | None = Query(None, max_length=100),
+        quality_sensitivity: Literal["low", "medium", "high"] = Query("medium"),
         date_from: str | None = None,
         date_to: str | None = None,
         iso_min: float | None = None,
@@ -401,8 +444,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="Invalid sort")
         if (similarity_view or similarity_group) and not similarity:
             raise HTTPException(status_code=422, detail="Similarity mode required")
-        if similarity_group and (similarity_view or not re.fullmatch(rf"{similarity}:[1-9][0-9]*", similarity_group)):
-            raise HTTPException(status_code=422, detail="Invalid similarity group")
+        if "quality_sensitivity" in request.query_params and similarity != "quality":
+            raise HTTPException(
+                status_code=422,
+                detail="quality_sensitivity requires similarity=quality",
+            )
+        if similarity_group:
+            if similarity == "quality":
+                valid_group = bool(re.fullmatch(r"quality:(?:blur|exposure)", similarity_group))
+            else:
+                valid_group = bool(
+                    similarity
+                    and re.fullmatch(rf"{similarity}:[1-9][0-9]*", similarity_group)
+                )
+            if similarity_view or not valid_group:
+                raise HTTPException(status_code=422, detail="Invalid similarity group")
         rows, total = database.list_photos(
             q=q,
             camera=camera,
@@ -422,6 +478,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             offset=0 if similarity else offset,
             limit=1000000000 if similarity else limit,
         )
+        if similarity == "quality":
+            sensitivity = quality_sensitivity
+            annotated = quality_manager.annotate_and_sort(rows, sensitivity)
+            # Quality mode is a flagged-photo view: unflagged and unanalyzed
+            # rows never become individual cards or pile members.
+            flagged = [row for row in annotated if row.get("quality_flags")]
+            media_total = len(flagged)
+            if similarity_group:
+                flagged = [
+                    row
+                    for row in flagged
+                    if similarity_group in _quality_group_tokens(row)
+                ]
+                total = len(flagged)
+                for row in flagged:
+                    row["similarity_group"] = similarity_group
+                    row["similarity_size"] = total
+                    row["quality_group"] = similarity_group
+                page = flagged[offset : offset + limit]
+                return {
+                    "items": [_item(row) for row in page],
+                    "total": total,
+                    "media_total": media_total,
+                }
+
+            total = len(flagged)
+            if similarity_view == "stacks":
+                labels = {
+                    "quality:blur": "Flou probable",
+                    "quality:exposure": "Exposition à vérifier",
+                }
+                entries: list[dict[str, Any]] = []
+                for token in ("quality:blur", "quality:exposure"):
+                    members = [
+                        row
+                        for row in flagged
+                        if token in _quality_group_tokens(row)
+                    ]
+                    if not members:
+                        continue
+                    size = len(members)
+                    covers: list[dict[str, Any]] = []
+                    for member in members[:3]:
+                        cover = dict(member)
+                        cover["similarity_group"] = token
+                        cover["similarity_size"] = size
+                        cover["quality_group"] = token
+                        covers.append(cover)
+                    entry = dict(members[0])
+                    entry.update(
+                        {
+                            "is_stack": True,
+                            "similarity_group": token,
+                            "similarity_size": size,
+                            "quality_group": token,
+                            "quality_label": labels[token],
+                            "stack_covers": covers,
+                        }
+                    )
+                    entries.append(entry)
+                page = entries[offset : offset + limit]
+                items: list[dict[str, Any]] = []
+                for entry in page:
+                    item = _item(entry)
+                    item.update(
+                        is_stack=True,
+                        stack_covers=[_item(cover) for cover in entry["stack_covers"]],
+                    )
+                    items.append(item)
+                return {
+                    "items": items,
+                    "total": len(entries),
+                    "media_total": total,
+                }
+
+            page = flagged[offset : offset + limit]
+            return {
+                "items": [_item(row) for row in page],
+                "total": total,
+                "media_total": total,
+            }
+
         if similarity:
             if similarity_group:
                 rows = similarity_manager.annotate_and_sort(rows, similarity, keep_singletons=True)

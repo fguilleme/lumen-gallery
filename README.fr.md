@@ -146,6 +146,16 @@ printf '%s  %s\n' \
 
 Les routes sont `POST /api/similarity/analyze`, `GET /api/similarity/status`, `POST /api/similarity/cancel` et `GET /api/photos?similarity=near` ou `similarity=content`. Ajouter `similarity_view=stacks` pour les piles paginées, ou un `similarity_group` correspondant au mode pour ouvrir la grille complète d’un groupe. Le retour conserve la position précédente dans les piles et la grille.
 
+## Qualité à vérifier : flou et exposition
+
+Choisir **À vérifier** dans **Regrouper** affiche deux piles indicatives : **Flou probable** et **Exposition à vérifier** (photos très sombres ou très lumineuses). Cliquer sur **Analyser** dans ce mode lance l’analyse technique séparée ; ouvrir une pile permet d’examiner toutes ses photos. Une photo peut figurer dans les deux piles, mais le compteur de médias ne la compte qu’une fois.
+
+La sensibilité propose **Faible / Normale / Élevée**. Une sensibilité plus élevée retient davantage de candidates ; son changement réutilise les mesures sans relancer l’analyse. Les vidéos, les photos non analysées et les photos sans signalement sont absentes de cette vue, mais restent accessibles dans la galerie habituelle.
+
+Il s’agit d’indices techniques, pas d’un jugement esthétique : flou volontaire, sujets uniformes et expositions créatives peuvent tromper les mesures ; des aperçus réduits ne révèlent pas tous les défauts de mise au point. Les aperçus JPEG orientés sont analysés localement avec Pillow et NumPy, sans modèle supplémentaire ni service distant. Les résultats sont conservés séparément dans `PHOTO_DATA_DIR/quality.sqlite3` et invalidés si la signature indexée du fichier change. Aucune modification des notes, EXIF, originaux ou programmations de corbeille.
+
+API : `POST /api/quality/analyze`, `GET /api/quality/status`, `POST /api/quality/cancel`. Vue des piles : `/api/photos?similarity=quality&quality_sensitivity=medium&similarity_view=stacks`. Pour les membres, remplacer `similarity_view` par `similarity_group=quality:blur` ou `quality:exposure`. Les filtres du catalogue s’appliquent avant le regroupement et la pagination. Cette analyse est indépendante de la similarité perceptuelle/CLIP ; après un scan de nouvelles photos, l’actualiser explicitement dans ce mode.
+
 ## Corbeille récupérable
 
 La corbeille est explicite et réversible : `POST /api/deletions/schedule-zero` programme les éléments notés `0` ; le délai est d’un mois calendaire, plafonné au dernier jour du mois cible ; remonter la note à au moins `1` annule la programmation ; un worker séparé fonctionne par défaut en simulation de lecture seule. Avec `--apply`, un élément arrivé à échéance est déplacé atomiquement sur le même système de fichiers vers `PHOTO_DATA_DIR/trash/{uuid}/`, avec manifeste. `--restore JOBID` restaure explicitement un élément et refuse d’écraser une destination existante.
@@ -176,7 +186,7 @@ Le schéma et la documentation interactive FastAPI sont disponibles sur `/docs`.
 | Similarité | `GET /api/similarity/status`, `POST /api/similarity/analyze`, `POST /api/similarity/cancel` |
 | Corbeille | `POST /api/deletions/schedule-zero`, `GET /api/deletions/status`, `GET /api/deletions/trash` |
 
-`/api/photos` accepte type de média, imports, dossier/sous-arborescence, appareil, objectif, format, dates, ISO, note, corbeille programmée, tri, pagination et les deux modes de similarité. Pour le travail courant, l’interface est le point de départ le plus sûr car elle conserve ensemble l’état du scan, de l’analyse, des filtres et de la visionneuse.
+`/api/photos` accepte type de média, imports, dossier/sous-arborescence, appareil, objectif, format, dates, ISO, note, corbeille programmée, tri, pagination les deux modes de similarité et la revue qualité. Pour le travail courant, l’interface est le point de départ le plus sûr car elle conserve ensemble l’état du scan, de l’analyse, des filtres et de la visionneuse.
 
 ## Tests
 

@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#101112">
     <meta name="description" content="LUMEN — archive de médias privée.">
     <title>LUMEN · Archive de médias</title>
-    <link rel="stylesheet" href="/static/style.css?v=20261121-stacks2">
+    <link rel="stylesheet" href="/static/style.css?v=20261122-quality-review1">
   </head>
   <body>
     <a class="skip-link" href="#main-content">Aller au contenu</a>
@@ -102,7 +102,17 @@
                   <option value="">Sans regroupement</option>
                   <option value="near">Photos proches</option>
                   <option value="content">Contenu similaire</option>
+                  <option value="quality">À vérifier</option>
                 </select>
+              </label>
+              <label id="quality-sensitivity-field" class="quality-sensitivity-field sort-field" for="quality-sensitivity" hidden>
+                <span class="similarity-label">Sensibilité</span>
+                <select id="quality-sensitivity" aria-label="Sensibilité de la revue qualité" aria-describedby="quality-sensitivity-help">
+                  <option value="low">Faible</option>
+                  <option value="medium" selected>Normale</option>
+                  <option value="high">Élevée</option>
+                </select>
+                <small id="quality-sensitivity-help">Une valeur plus élevée inclut davantage de candidats.</small>
               </label>
               <button id="similarity-analyze" class="button button--outline button--compact" type="button">Analyser</button>
               <button id="similarity-cancel" class="button button--text button--compact" type="button" hidden>Annuler</button>
@@ -189,6 +199,7 @@
             <p id="similarity-status" class="inline-message similarity-status" aria-live="polite" hidden>
               <span id="similarity-status-text"></span>
             </p>
+            <p id="quality-notice" class="quality-notice inline-message" aria-live="polite" hidden>Suggestions : le flou artistique et les expositions volontaires peuvent être signalés. Une photo peut figurer dans les deux piles. Aucune note ni suppression automatique.</p>
           </section>
 
           <section class="upload-section" aria-labelledby="upload-title">
@@ -246,9 +257,9 @@
             </div>
             <div id="gallery-empty" class="gallery-state gallery-state--empty" role="status" hidden>
               <div class="empty-glyph" aria-hidden="true">∷</div>
-              <p class="eyebrow">Aucun média à afficher</p>
-              <h3>La lumière attend son entrée.</h3>
-              <p>Importez des photos ou vidéos ci-dessus ou vérifiez que le dossier <code>PHOTO_ROOT</code> est configuré côté serveur.</p>
+              <p id="gallery-empty-eyebrow" class="eyebrow">Aucun média à afficher</p>
+              <h3 id="gallery-empty-title">La lumière attend son entrée.</h3>
+              <p id="gallery-empty-description">Importez des photos ou vidéos ci-dessus ou vérifiez que le dossier <code>PHOTO_ROOT</code> est configuré côté serveur.</p>
             </div>
             <div id="gallery-error" class="gallery-state gallery-state--error" role="alert" hidden>
               <div class="empty-glyph" aria-hidden="true">!</div>
@@ -340,6 +351,6 @@
     <noscript>
       <div class="noscript-note">LUMEN a besoin de JavaScript pour afficher votre archive.</div>
     </noscript>
-    <script src="/static/app.js?v=20261121-stacks2"></script>
+    <script src="/static/app.js?v=20261122-quality-review1"></script>
   </body>
 </html>

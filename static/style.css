@@ -533,6 +533,26 @@ h3 {
   appearance: none;
 }
 
+.quality-sensitivity-field {
+  flex: 0 1 14rem;
+  gap: 0.45rem;
+  padding: 0 0.7rem;
+}
+
+.quality-sensitivity-field select {
+  width: 5.8rem;
+  min-width: 0;
+  padding: 0 1.7rem 0 0;
+  appearance: none;
+}
+
+.quality-sensitivity-field small {
+  max-width: 14rem;
+  color: var(--muted);
+  font-size: 0.59rem;
+  line-height: 1.25;
+}
+
 #similarity-analyze,
 #similarity-cancel {
   flex: 0 1 auto;
@@ -675,6 +695,16 @@ select option {
   overflow-wrap: anywhere;
   color: var(--ochre-soft);
   font-size: 0.72rem;
+}
+
+.quality-notice {
+  max-width: 70rem;
+  margin: 0.5rem 0 0;
+  padding-left: 0.8rem;
+  border-left: 1px solid var(--line-strong);
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.68rem;
 }
 
 .status-pulse {
@@ -1396,6 +1426,15 @@ select option {
   color: var(--danger);
 }
 
+.gallery-state--quality-error {
+  border-color: rgba(215, 141, 125, 0.42);
+}
+
+.gallery-state--quality-error h3,
+.gallery-state--quality-error p {
+  color: var(--danger);
+}
+
 .gallery-state--error p {
   color: var(--danger);
 }
@@ -2054,6 +2093,21 @@ select option {
 
   .similarity-field select {
     width: auto;
+  }
+
+  .quality-sensitivity-field {
+    flex-basis: 100%;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .quality-sensitivity-field select {
+    flex: 1 1 8rem;
+  }
+
+  .quality-sensitivity-field small {
+    flex-basis: 100%;
+    max-width: none;
   }
 
   .grid-size-control {

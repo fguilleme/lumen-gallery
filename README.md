@@ -146,6 +146,16 @@ printf '%s  %s\n' \
 
 Similarity routes are `POST /api/similarity/analyze`, `GET /api/similarity/status`, `POST /api/similarity/cancel`, and `GET /api/photos?similarity=near` or `similarity=content`. Add `similarity_view=stacks` for paginated stacks, or a mode-specific `similarity_group` for a complete group grid. Return navigation preserves the previous stack/grid position.
 
+## Quality review: blur and exposure
+
+Choose **À vérifier** in **Regrouper** to review two separate suggestion stacks: **Flou probable** (possible blur) and **Exposition à vérifier** (very dark or very bright photographs). Click **Analyser** in this mode to run the separate quality job, then open a stack to inspect every matching photograph. A photo may appear in both stacks; the overview media count counts each photograph only once.
+
+Sensitivity is **Faible / Normale / Élevée** (low / medium / high). Raising it includes more candidates; changing it reuses measurements and does not launch another analysis. Videos, unanalysed files and photos without a matching signal are not listed in this review mode. This does not hide them in the ordinary gallery.
+
+This is an indicative technical heuristic, not an aesthetic verdict: intentional blur, smooth subjects and creative exposures can confuse it, and reduced previews cannot reveal every focus error. Measurements use orientation-correct JPEG previews locally with Pillow and NumPy, without another model or cloud service. Results are stored separately in `PHOTO_DATA_DIR/quality.sqlite3`, invalidated when the indexed source signature changes. No ratings, EXIF, originals or trash jobs are changed.
+
+API: `POST /api/quality/analyze`, `GET /api/quality/status`, `POST /api/quality/cancel`. Query `/api/photos?similarity=quality&quality_sensitivity=medium&similarity_view=stacks`; open a category with `similarity_group=quality:blur` or `quality:exposure` instead of `similarity_view`. Existing catalogue filters apply before grouping and pagination. This job is independent from the CLIP/perceptual similarity analysis and must be refreshed explicitly after scanning new photos.
+
 ## Recoverable trash
 
 Trash is explicit and reversible: `POST /api/deletions/schedule-zero` schedules catalogue items rated `0`; the grace period is one calendar month, clamped to the target month end; raising a rating to at least `1` cancels the job; and a separate worker defaults to a read-only dry run. With explicit `--apply`, due items move atomically on the same filesystem to `PHOTO_DATA_DIR/trash/{uuid}/` with a recovery manifest. `--restore JOBID` restores one job and refuses to overwrite an existing destination.
@@ -174,9 +184,10 @@ FastAPI's schema and interactive documentation are at `/docs`. Protected routes 
 | Media | `GET /api/photos/{id}/thumb`, `/preview`, `/stream`, `/download` |
 | Annotations | `PATCH /api/photos/{id}/rating`, `POST /api/photos/{id}/deletion/cancel` |
 | Similarity | `GET /api/similarity/status`, `POST /api/similarity/analyze`, `POST /api/similarity/cancel` |
+| Quality review | `GET /api/quality/status`, `POST /api/quality/analyze`, `POST /api/quality/cancel` |
 | Trash | `POST /api/deletions/schedule-zero`, `GET /api/deletions/status`, `GET /api/deletions/trash` |
 
-`/api/photos` supports media type, imported-only, directory/subtree, camera, lens, format, date, ISO, rating, scheduled-trash, sorting, pagination, and both similarity modes. The browser UI is the safer starting point for normal catalogue work because it keeps scan, analysis, filters, and viewer state together.
+`/api/photos` supports media type, imported-only, directory/subtree, camera, lens, format, date, ISO, rating, scheduled-trash, sorting, pagination, both similarity modes, and quality review. The browser UI is the safer starting point for normal catalogue work because it keeps scan, analysis, filters, and viewer state together.
 
 ## Tests
 
