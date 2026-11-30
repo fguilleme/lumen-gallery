@@ -108,6 +108,16 @@ The scanner rejects paths escaping configured roots through symlinks. Uploads re
 4. Similarity is a separate manual operation. After the catalogue scan, start **Analyser** or call `POST /api/similarity/analyze`; a newly indexed file is not automatically part of a completed analysis.
 5. Rescans preserve existing ratings and scheduled maintenance metadata, including when technical metadata is refreshed.
 
+## Bounded image retention and capture-day navigation
+
+The gallery retains full image resources and controls only for visible pages and their neighbors (24 entries per page). Distant media become lightweight, height-preserving placeholders; their image sources and controls are released. Scrolling back restores them on demand without changing the grid height. Browsed item metadata remains available for viewer navigation: this bounds active image resources, not every internal browser cache or all process memory.
+
+The sticky **Jour précédent / Jour suivant** bar jumps to the start of the previous or next nonempty capture day while preserving filters and sorting. Empty days are skipped; previous means chronologically earlier, even under descending date order. **Tous les jours** clears only the exact-day restriction. **Charger la suite** remains available for ordinary pagination, and the original date-range bounds stay in force.
+
+`GET /api/photo-days` lists nonempty days for the same catalogue, group and quality-review filters. `GET /api/photos?capture_day=2025-06-20` adds an exact capture-day restriction (a valid calendar date in `YYYY-MM-DD` form). Do not send `capture_day` to `/api/photo-days`, which must retain neighboring destinations. Missing or invalid capture dates do not supply a day destination.
+
+Recycling reduces image-memory pressure during long sessions; it is not proof of the cause of every browser crash. Originals and ratings remain untouched.
+
 ## Media handling
 
 ### Photos and RAW

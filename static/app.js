@@ -56,10 +56,134 @@
     ['dateTo', 'date_to'],
     ['isoMin', 'iso_min'],
     ['isoMax', 'iso_max'],
+    ['captureDay', 'capture_day'],
   ];
+
+  const CAPTURE_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
   function isPresent(value) {
     return value !== undefined && value !== null && value !== '';
+  }
+
+  function isValidCaptureDay(value) {
+    if (typeof value !== 'string' || !CAPTURE_DAY_PATTERN.test(value)) {
+      return false;
+    }
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year
+      && date.getUTCMonth() === month - 1
+      && date.getUTCDate() === day;
+  }
+
+  function normaliseCaptureDay(value) {
+    return isValidCaptureDay(value) ? value : '';
+  }
+
+  function captureDayFromValue(value) {
+    if (!isPresent(value)) {
+      return '';
+    }
+    const text = String(value).trim();
+    if (isValidCaptureDay(text)) {
+      return text;
+    }
+    const prefix = text.slice(0, 10);
+    if (isValidCaptureDay(prefix)) {
+      return prefix;
+    }
+    const date = new Date(text);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  function resetCaptureDayFilter(filters = {}) {
+    return { ...filters, captureDay: '' };
+  }
+
+  function normalisePhotoDays(days) {
+    return [...new Set((Array.isArray(days) ? days : [])
+      .map((day) => typeof day === 'string' ? day : day?.day)
+      .filter(isValidCaptureDay))]
+      .sort();
+  }
+
+  function findAdjacentDay(days, anchor, direction) {
+    const ordered = normalisePhotoDays(days);
+    const selected = normaliseCaptureDay(anchor);
+    if (!selected || (direction !== -1 && direction !== 1)) {
+      return null;
+    }
+    if (direction < 0) {
+      for (let index = ordered.length - 1; index >= 0; index -= 1) {
+        if (ordered[index] < selected) {
+          return ordered[index];
+        }
+      }
+      return null;
+    }
+    for (const day of ordered) {
+      if (day > selected) {
+        return day;
+      }
+    }
+    return null;
+  }
+
+  function findPreviousDay(days, anchor) {
+    return findAdjacentDay(days, anchor, -1);
+  }
+
+  function findNextDay(days, anchor) {
+    return findAdjacentDay(days, anchor, 1);
+  }
+
+  function galleryWindowBounds({
+    entryCount = 0,
+    pageIndex = 0,
+    pageSize = 24,
+    visibleIndices = [],
+  } = {}) {
+    const count = Math.max(0, Math.floor(Number(entryCount) || 0));
+    if (!count) {
+      return { start: 0, end: 0 };
+    }
+    const size = Math.max(1, Math.floor(Number(pageSize) || 24));
+    const pageCount = Math.max(1, Math.ceil(count / size));
+    const visible = (Array.isArray(visibleIndices) ? visibleIndices : [])
+      .map(Number)
+      .filter((index) => Number.isInteger(index) && index >= 0 && index < count)
+      .sort((a, b) => a - b);
+    const firstVisiblePage = visible.length
+      ? Math.floor(visible[0] / size)
+      : Math.min(pageCount - 1, Math.max(0, Math.floor(Number(pageIndex) || 0)));
+    const lastVisiblePage = visible.length
+      ? Math.floor(visible[visible.length - 1] / size)
+      : firstVisiblePage;
+    const startPage = Math.max(0, firstVisiblePage - 1);
+    const endPage = Math.min(pageCount - 1, lastVisiblePage + 1);
+    return {
+      start: startPage * size,
+      end: Math.min(count, (endPage + 1) * size),
+    };
+  }
+
+  function formatCaptureDay(value) {
+    const day = normaliseCaptureDay(value);
+    if (!day) {
+      return 'Tous les jours';
+    }
+    const date = new Date(`${day}T12:00:00Z`);
+    const formatted = new Intl.DateTimeFormat('fr-FR', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+    return formatted.charAt(0).toUpperCase() + formatted.slice(1);
   }
 
   function normaliseSimilarity(value) {
@@ -301,7 +425,9 @@
         ? (filters.mediaType ?? filters.media_type)
         : source === 'deletionStatus'
           ? (filters.deletionStatus ?? filters.deletion_status)
-          : filters[source];
+          : source === 'captureDay'
+            ? (filters.captureDay ?? filters.capture_day)
+            : filters[source];
       if (target === 'imported_only') {
         if (value === true) {
           pairs.push('imported_only=true');
@@ -317,6 +443,12 @@
       if (target === 'deletion_status') {
         if (value === 'scheduled') {
           pairs.push('deletion_status=scheduled');
+        }
+        continue;
+      }
+      if (target === 'capture_day') {
+        if (isValidCaptureDay(value)) {
+          pairs.push(`capture_day=${encodeURIComponent(value)}`);
         }
         continue;
       }
@@ -364,6 +496,18 @@
     }
 
     return pairs.join('&');
+  }
+
+  function buildPhotoDaysQuery(filters = {}) {
+    return buildPhotoQuery({
+      ...filters,
+      captureDay: '',
+      capture_day: '',
+      offset: undefined,
+      limit: undefined,
+      similarityView: '',
+      similarity_view: '',
+    });
   }
 
   function buildZeroCountQuery() {
@@ -835,6 +979,7 @@
 
   const helpers = {
     buildPhotoQuery,
+    buildPhotoDaysQuery,
     buildZeroCountQuery,
     confirmationMessageForZeroSchedule,
     deletionDueAt,
@@ -854,6 +999,7 @@
     mediaTypeOf,
     formatDate,
     formatDeletionDueDate,
+    formatCaptureDay,
     sessionPresentation,
     buildExifRows,
     normaliseSimilarity,
@@ -870,6 +1016,15 @@
     shareFileName,
     shareFileType,
     isRawMedia,
+    isValidCaptureDay,
+    normaliseCaptureDay,
+    captureDayFromValue,
+    resetCaptureDayFilter,
+    normalisePhotoDays,
+    findAdjacentDay,
+    findPreviousDay,
+    findNextDay,
+    galleryWindowBounds,
     clampViewerZoom,
     clampViewerPan,
     zoomViewerAroundPoint,
@@ -895,6 +1050,12 @@
     mediaTotal: null,
     activeGroup: null,
     stackReturn: null,
+    captureDay: '',
+    photoDays: [],
+    photoDaysRequest: null,
+    photoDaysSequence: 0,
+    photoDaysLoading: false,
+    photoDaysLoaded: false,
     mediaContract: null,
     total: null,
     catalogueTotal: null,
@@ -972,6 +1133,12 @@
     viewerLastTap: null,
     galleryLayoutFrame: null,
     galleryLayoutWidth: null,
+    galleryObserver: null,
+    galleryWindowFrame: null,
+    galleryWindowGeneration: 0,
+    visibleIndices: new Set(),
+    focusedEntryIndex: null,
+    activeWindow: { start: 0, end: 0 },
     ratingQueue: null,
     ratingFilterRefreshPending: false,
   };
@@ -1040,6 +1207,12 @@
     galleryError: document.getElementById('gallery-error'),
     galleryErrorText: document.getElementById('gallery-error-text'),
     loadMore: document.getElementById('load-more'),
+    dayNavigation: document.getElementById('day-navigation'),
+    dayPrevious: document.getElementById('day-previous'),
+    dayCurrent: document.getElementById('day-current'),
+    dayNext: document.getElementById('day-next'),
+    dayClear: document.getElementById('day-clear'),
+    dayStatus: document.getElementById('day-status'),
     scheduleZeroButton: document.getElementById('schedule-zero-button'),
     zeroDeletionCount: document.getElementById('zero-deletion-count'),
     deletionSummary: document.getElementById('deletion-summary'),
@@ -1156,6 +1329,7 @@
       state.facetsRequest,
       state.catalogueRequest,
       state.statusRequest,
+      state.photoDaysRequest,
       ...Object.values(state.analysis).map((analysis) => analysis.request),
       state.deletionSummaryRequest,
       state.lightboxRequest,
@@ -1177,8 +1351,19 @@
     state.facetsSequence += 1;
     state.catalogueSequence += 1;
     state.statusSequence += 1;
+    if (state.searchTimer !== null) {
+      window.clearTimeout(state.searchTimer);
+      state.searchTimer = null;
+    }
+    state.photoDaysSequence += 1;
+    state.photoDaysLoading = false;
+    state.photoDaysLoaded = false;
+    state.photoDays = [];
     state.deletionSummarySequence += 1;
     state.lightboxSequence += 1;
+    if (typeof dom !== 'undefined' && dom.gallery) {
+      releaseGalleryWindow();
+    }
   }
 
   function resetAnalysisState() {
@@ -1195,6 +1380,19 @@
     cancelPendingRequests();
     state.authenticated = false;
     state.sessionLabel = 'connecté';
+    state.items = [];
+    state.entries = [];
+    state.total = null;
+    state.mediaTotal = null;
+    state.offset = 0;
+    state.hasMore = false;
+    state.captureDay = '';
+    state.photoDays = [];
+    state.photoDaysLoaded = false;
+    state.stackReturn = null;
+    state.previousFocus = null;
+    state.deletionPreviousFocus = null;
+    syncCaptureDayUrl();
     stopStatusPolling();
     resetAnalysisState();
     state.catalogueTotal = null;
@@ -1224,6 +1422,7 @@
     dom.sessionStatus.textContent = state.sessionLabel;
     dom.sessionStatus.classList.add('is-connected');
     void loadFacets();
+    void loadPhotoDays();
     void loadPhotos({ reset: true });
     void refreshStatus();
     void refreshAnalysisStatus();
@@ -1272,6 +1471,7 @@
       format: dom.formatSelect.value,
       dateFrom: dom.dateFrom.value,
       dateTo: dom.dateTo.value,
+      captureDay: state.captureDay,
       isoMin: dom.isoMin.value,
       isoMax: dom.isoMax.value,
       sort: dom.sortSelect.value,
@@ -1317,6 +1517,7 @@
     dom.formatSelect.value = '';
     dom.dateFrom.value = '';
     dom.dateTo.value = '';
+    state.captureDay = '';
     dom.isoMin.value = '';
     dom.isoMax.value = '';
   }
@@ -1325,6 +1526,7 @@
     clearGroupContext();
     clearFiltersForImportedOnly();
     dom.importedOnlyFilter.checked = true;
+    syncCaptureDayUrl();
     updateQualityModeUi();
     updateFilterCount();
   }
@@ -1340,6 +1542,10 @@
     }
     if (normaliseDeletionStatus(params.get('deletion_status'))) {
       dom.deletionStatusFilter.value = 'scheduled';
+    }
+    const captureDay = normaliseCaptureDay(params.get('capture_day'));
+    if (captureDay) {
+      state.captureDay = captureDay;
     }
     const similarity = normaliseSimilarity(params.get('similarity'));
     if (similarity && dom.similaritySelect) {
@@ -1365,6 +1571,7 @@
       dom.formatSelect.value,
       dom.dateFrom.value,
       dom.dateTo.value,
+      state.captureDay,
       dom.isoMin.value,
       dom.isoMax.value,
     ];
@@ -1457,6 +1664,16 @@
       if (card.style.gridRowEnd !== next) {
         card.style.gridRowEnd = next;
       }
+    });
+  }
+
+  function invalidatePlaceholderGeometry() {
+    if (!dom.gallery) {
+      return;
+    }
+    dom.gallery.querySelectorAll('.photo-card[data-hydrated="false"]').forEach((card) => {
+      card.style.height = '';
+      delete card.dataset.measuredHeight;
     });
   }
 
@@ -1661,6 +1878,10 @@
         delete state.items[index].deletion_status;
       }
     }
+    const entryIndex = state.entries.findIndex((entry) => !entry.is_stack && String(entry.id) === String(id));
+    if (entryIndex >= 0) {
+      state.entries[entryIndex] = { ...state.entries[entryIndex], ...state.items[index] };
+    }
   }
 
   function applyRatingToUi(id, rating, { pending = false, error = '' } = {}) {
@@ -1792,13 +2013,321 @@
     return control;
   }
 
-  function makePhotoCard(photo, index) {
+  function entryKey(entry, index) {
+    if (entry?.is_stack) {
+      return `stack:${entry.similarity_group || index}`;
+    }
+    return `photo:${entry?.id ?? index}`;
+  }
+
+  function cardIndex(card) {
+    const index = Number(card?.dataset?.entryIndex);
+    return Number.isInteger(index) && index >= 0 ? index : -1;
+  }
+
+  function releaseCardMedia(card) {
+    card?.querySelectorAll?.('img, video').forEach((media) => {
+      if (media.tagName === 'IMG') {
+        media.removeAttribute('src');
+        media.removeAttribute('srcset');
+        media.removeAttribute('sizes');
+      } else {
+        media.pause?.();
+        media.removeAttribute('src');
+        media.removeAttribute('poster');
+        media.load?.();
+      }
+    });
+  }
+
+  function placeholderLabel(entry) {
+    if (entry?.is_stack) {
+      return `${entry.similarity_size || 0} images à ouvrir`;
+    }
+    return 'Aperçu en attente';
+  }
+
+  function appendShellContent(card, entry) {
+    const isVideo = mediaTypeOf(entry) === 'video';
+    const frame = textElement('span', 'photo-card__frame photo-card__placeholder');
+    frame.style.aspectRatio = String(getPhotoAspectRatio(entry));
+    frame.append(textElement('span', 'photo-card__placeholder-label', placeholderLabel(entry)));
+    const deletionBadge = makeDeletionBadge(entry);
+    if (deletionBadge) {
+      frame.append(deletionBadge);
+    }
+    const media = textElement('div', 'photo-card__media');
+    media.append(frame);
+    card.append(media);
+    const footer = textElement('div', 'photo-card__footer');
+    const caption = textElement('div', 'photo-card__caption');
+    caption.append(textElement(
+      'h3',
+      'photo-card__name',
+      entry?.is_stack ? 'Groupe de médias' : formatExifValue(entry?.name),
+    ));
+    appendPhotoMetadata(caption, entry || {});
+    footer.append(caption);
+    card.append(footer);
+    card.setAttribute('aria-label', isVideo ? 'Vidéo en attente' : 'Média en attente');
+  }
+
+  function makePhotoShell(entry, index) {
+    const mediaType = mediaTypeOf(entry);
+    const card = textElement(
+      'article',
+      `photo-card photo-card--placeholder${entry?.is_stack ? ' stack-card' : ''}${mediaType === 'video' ? ' photo-card--video' : ''}`,
+    );
+    card.dataset.photoId = entry?.id === undefined || entry?.id === null ? '' : String(entry.id);
+    if (entry?.is_stack) {
+      card.dataset.similarityGroup = entry.similarity_group || '';
+      card.dataset.stackSize = String(entry.similarity_size || 0);
+    } else {
+      card.dataset.mediaType = mediaType;
+    }
+    card.dataset.entryKey = entryKey(entry, index);
+    card.dataset.entryIndex = String(index);
+    card.dataset.hydrated = 'false';
+    card.tabIndex = 0;
+    appendShellContent(card, entry);
+    return card;
+  }
+
+  function unhydrateCard(card, entry = state.entries[cardIndex(card)]) {
+    if (!card || card.dataset.hydrated !== 'true') {
+      return;
+    }
+    const rect = card.getBoundingClientRect?.();
+    const measuredHeight = rect && Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 0;
+    releaseCardMedia(card);
+    card.replaceChildren();
+    const mediaType = mediaTypeOf(entry || {});
+    card.className = `photo-card photo-card--placeholder${entry?.is_stack ? ' stack-card' : ''}${mediaType === 'video' ? ' photo-card--video' : ''}`;
+    if (entry?.is_stack) {
+      delete card.dataset.mediaType;
+      card.dataset.similarityGroup = entry.similarity_group || '';
+      card.dataset.stackSize = String(entry.similarity_size || 0);
+    } else {
+      delete card.dataset.similarityGroup;
+      delete card.dataset.stackSize;
+      card.dataset.mediaType = mediaType;
+    }
+    card.dataset.hydrated = 'false';
+    card.tabIndex = 0;
+    if (measuredHeight > 0) {
+      card.dataset.measuredHeight = String(measuredHeight);
+      card.style.height = `${measuredHeight}px`;
+    }
+    appendShellContent(card, entry || {});
+  }
+
+  function hydrateCard(card, index = cardIndex(card)) {
+    if (!card || card.dataset.hydrated === 'true' || !state.entries[index]) {
+      return;
+    }
+    const entry = state.entries[index];
+    const rendered = entry.is_stack
+      ? makeStackCard(entry, index)
+      : makePhotoCard(entry, state.items.findIndex((photo) => String(photo.id) === String(entry.id)), index);
+    releaseCardMedia(card);
+    card.replaceChildren(...Array.from(rendered.childNodes));
+    card.className = rendered.className;
+    card.dataset.photoId = rendered.dataset.photoId || '';
+    ['mediaType', 'similarityGroup', 'stackSize'].forEach((key) => {
+      if (rendered.dataset[key] !== undefined) {
+        card.dataset[key] = rendered.dataset[key];
+      } else {
+        delete card.dataset[key];
+      }
+    });
+    card.dataset.entryKey = entryKey(entry, index);
+    card.dataset.entryIndex = String(index);
+    card.dataset.hydrated = 'true';
+    card.tabIndex = -1;
+    card.removeAttribute('aria-label');
+    card.style.height = '';
+    delete card.dataset.measuredHeight;
+  }
+
+  function disconnectGalleryObserver() {
+    state.galleryObserver?.disconnect();
+    state.galleryObserver = null;
+    state.galleryWindowGeneration += 1;
+    if (state.galleryWindowFrame !== null) {
+      window.cancelAnimationFrame(state.galleryWindowFrame);
+      state.galleryWindowFrame = null;
+    }
+  }
+
+  function releaseGalleryWindow() {
+    disconnectGalleryObserver();
+    [...dom.gallery?.querySelectorAll?.('.photo-card') || []].forEach((card) => {
+      if (card.dataset.hydrated === 'true') {
+        unhydrateCard(card, state.entries[cardIndex(card)]);
+      } else {
+        releaseCardMedia(card);
+      }
+    });
+    state.visibleIndices.clear();
+    state.focusedEntryIndex = null;
+    state.activeWindow = { start: 0, end: 0 };
+    if (dom.gallery) {
+      dom.gallery.dataset.windowStart = '0';
+      dom.gallery.dataset.windowEnd = '0';
+      dom.gallery.dataset.hydratedCount = '0';
+    }
+  }
+
+  function updateGalleryWindowDataset(bounds) {
+    if (!dom.gallery) {
+      return;
+    }
+    const cards = [...dom.gallery.querySelectorAll('.photo-card')];
+    const hydratedCount = cards.filter((card) => card.dataset.hydrated === 'true').length;
+    dom.gallery.dataset.renderedCardCount = String(state.entries.length);
+    dom.gallery.dataset.windowStart = String(bounds.start);
+    dom.gallery.dataset.windowEnd = String(bounds.end);
+    dom.gallery.dataset.hydratedCount = String(hydratedCount);
+  }
+
+  function visibleCardIndices(cards) {
+    const viewportHeight = Number(window.innerHeight);
+    const viewportWidth = Number(window.innerWidth);
+    if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) {
+      return null;
+    }
+    const useHorizontalBounds = Number.isFinite(viewportWidth) && viewportWidth > 0;
+    const visible = new Set();
+    cards.forEach((card) => {
+      const index = cardIndex(card);
+      if (index < 0) {
+        return;
+      }
+      const rect = card.getBoundingClientRect?.();
+      if (!rect || rect.height <= 0 || rect.bottom <= 0 || rect.top >= viewportHeight) {
+        return;
+      }
+      if (useHorizontalBounds && (rect.right <= 0 || rect.left >= viewportWidth)) {
+        return;
+      }
+      visible.add(index);
+    });
+    return visible;
+  }
+
+  function updateGalleryWindow() {
+    state.galleryWindowFrame = null;
+    if (!dom.gallery || !state.entries.length) {
+      updateGalleryWindowDataset({ start: 0, end: 0 });
+      return;
+    }
+    const cards = [...dom.gallery.querySelectorAll('.photo-card')];
+    const measuredVisible = visibleCardIndices(cards);
+    if (measuredVisible && measuredVisible.size) {
+      state.visibleIndices = measuredVisible;
+    }
+    const pageIndex = Math.floor((state.activeWindow.start || 0) / PAGE_SIZE);
+    const bounds = galleryWindowBounds({
+      entryCount: state.entries.length,
+      pageIndex,
+      pageSize: PAGE_SIZE,
+      visibleIndices: [...state.visibleIndices],
+    });
+    state.activeWindow = bounds;
+    cards.forEach((card) => {
+      const index = cardIndex(card);
+      const keep = (index >= bounds.start && index < bounds.end)
+        || index === state.focusedEntryIndex;
+      if (keep) {
+        hydrateCard(card, index);
+      } else {
+        unhydrateCard(card, state.entries[index]);
+      }
+    });
+    updateGalleryWindowDataset(bounds);
+    renderDayNavigation();
+    scheduleGalleryLayout();
+  }
+
+  function scheduleGalleryWindowUpdate() {
+    if (state.galleryWindowFrame !== null) {
+      return;
+    }
+    state.galleryWindowFrame = window.requestAnimationFrame(updateGalleryWindow);
+  }
+
+  function observeGalleryCards() {
+    disconnectGalleryObserver();
+    if (!dom.gallery || !state.entries.length) {
+      updateGalleryWindowDataset({ start: 0, end: 0 });
+      return;
+    }
+    const generation = state.galleryWindowGeneration;
+    if (typeof window.IntersectionObserver === 'function') {
+      state.galleryObserver = new window.IntersectionObserver((observations) => {
+        if (generation !== state.galleryWindowGeneration) {
+          return;
+        }
+        observations.forEach((observation) => {
+          const index = cardIndex(observation.target);
+          if (index < 0) {
+            return;
+          }
+          if (observation.isIntersecting) {
+            state.visibleIndices.add(index);
+          } else {
+            state.visibleIndices.delete(index);
+          }
+        });
+        if (state.visibleIndices.size) {
+          scheduleGalleryWindowUpdate();
+        }
+      }, { root: null, threshold: 0 });
+      dom.gallery.querySelectorAll('.photo-card').forEach((card) => state.galleryObserver.observe(card));
+    }
+    updateGalleryWindow();
+  }
+
+  function onGalleryFocusIn(event) {
+    const card = event.target?.closest?.('.photo-card');
+    if (!card || !dom.gallery.contains(card)) {
+      return;
+    }
+    const index = cardIndex(card);
+    state.focusedEntryIndex = index;
+    if (card.dataset.hydrated !== 'true') {
+      hydrateCard(card, index);
+      const button = card.querySelector('.photo-card__open');
+      if (button && event.target === card) {
+        window.requestAnimationFrame(() => button.focus({ preventScroll: true }));
+      }
+      updateGalleryWindowDataset(state.activeWindow);
+    }
+  }
+
+  function onGalleryFocusOut(event) {
+    const card = event.target?.closest?.('.photo-card');
+    if (!card) {
+      return;
+    }
+    window.setTimeout(() => {
+      if (!card.contains(document.activeElement)) {
+        state.focusedEntryIndex = null;
+        scheduleGalleryWindowUpdate();
+      }
+    }, 0);
+  }
+
+  function makePhotoCard(photo, index, entryIndex = index) {
     photo = withNormalisedRating(photo);
     const mediaType = mediaTypeOf(photo);
     const isVideo = mediaType === 'video';
     const card = textElement('article', `photo-card${isVideo ? ' photo-card--video' : ''}`);
     card.dataset.photoId = photo.id === undefined || photo.id === null ? '' : String(photo.id);
     card.dataset.mediaType = mediaType;
+    card.dataset.entryIndex = String(entryIndex);
+    card.dataset.entryKey = entryKey(photo, entryIndex);
+    card.dataset.hydrated = 'true';
 
     const button = document.createElement('button');
     button.type = 'button';
@@ -1886,28 +2415,43 @@
     return Boolean(normaliseSimilarity(dom.similaritySelect?.value) && !state.activeGroup);
   }
 
-  function clearGroupContext() {
+  function clearGroupContext({ clearSnapshot = true } = {}) {
+    releaseGalleryWindow();
+    if (dom.gallery) {
+      dom.gallery.replaceChildren();
+    }
     state.activeGroup = null;
-    state.stackReturn = null;
+    if (clearSnapshot) {
+      state.stackReturn = null;
+    }
     if (dom.groupNavigation) dom.groupNavigation.hidden = true;
   }
 
   async function openStack(entry, trigger) {
     if (state.activeGroup || !entry.similarity_group) return;
-    const fragment = document.createDocumentFragment();
+    const triggerCard = trigger?.closest?.('.photo-card');
     const snapshot = {
-      fragment, trigger, entries: state.entries, items: state.items,
-      total: state.total, mediaTotal: state.mediaTotal, offset: state.offset,
-      hasMore: state.hasMore, scrollX: window.scrollX, scrollY: window.scrollY,
+      entries: state.entries,
+      items: state.items,
+      total: state.total,
+      mediaTotal: state.mediaTotal,
+      offset: state.offset,
+      hasMore: state.hasMore,
+      captureDay: state.captureDay,
+      scrollX: window.scrollX,
+      scrollY: window.scrollY,
+      focusEntryKey: triggerCard?.dataset.entryKey || entryKey(entry, 0),
     };
-    while (dom.gallery.firstChild) fragment.append(dom.gallery.firstChild);
+    releaseGalleryWindow();
+    dom.gallery.replaceChildren();
     state.stackReturn = snapshot;
     state.activeGroup = entry.similarity_group;
     dom.groupTitle.textContent = similarityGroupTitle(entry, dom.similaritySelect.value);
     dom.groupNavigation.hidden = false;
+    void loadPhotoDays();
     await loadPhotos({ reset: true });
     if (state.activeGroup === entry.similarity_group) {
-      const top = dom.gallery.getBoundingClientRect().top + window.scrollY - dom.groupNavigation.offsetHeight - 12;
+      const top = dom.groupNavigation.getBoundingClientRect().top + window.scrollY - 12;
       window.scrollTo(0, Math.max(0, top));
       dom.groupTitle.focus({ preventScroll: true });
     }
@@ -1918,23 +2462,36 @@
     state.photosRequest?.abort();
     state.photosRequest = null;
     state.photosSequence += 1;
-    clearGroupContext();
+    releaseGalleryWindow();
+    dom.gallery.replaceChildren();
+    state.activeGroup = null;
+    state.stackReturn = null;
+    if (dom.groupNavigation) dom.groupNavigation.hidden = true;
     if (!snapshot) {
+      void loadPhotoDays();
       void loadPhotos({ reset: true });
       return;
     }
     Object.assign(state, {
-      entries: snapshot.entries, items: snapshot.items, total: snapshot.total,
-      mediaTotal: snapshot.mediaTotal, offset: snapshot.offset, hasMore: snapshot.hasMore,
+      entries: snapshot.entries,
+      items: snapshot.items,
+      total: snapshot.total,
+      mediaTotal: snapshot.mediaTotal,
+      offset: snapshot.offset,
+      hasMore: snapshot.hasMore,
+      captureDay: snapshot.captureDay || '',
     });
-    dom.gallery.replaceChildren(snapshot.fragment);
-    dom.gallery.classList.remove('gallery-grid--grouped');
-    updateResultsMeta();
-    showGalleryState(state.entries.length ? 'grid' : 'empty');
-    scheduleGalleryLayout();
+    renderGallery({ reset: true });
+    void loadPhotoDays();
     const restore = () => {
       window.scrollTo(snapshot.scrollX, snapshot.scrollY);
-      snapshot.trigger?.focus({ preventScroll: true });
+      const card = [...dom.gallery.querySelectorAll('.photo-card')]
+        .find((candidate) => candidate.dataset.entryKey === snapshot.focusEntryKey);
+      if (card) {
+        state.focusedEntryIndex = cardIndex(card);
+        hydrateCard(card, state.focusedEntryIndex);
+        card.querySelector('.photo-card__open')?.focus({ preventScroll: true });
+      }
     };
     restore();
     window.requestAnimationFrame(restore);
@@ -1946,12 +2503,15 @@
       : SIMILARITY_LABELS[mode] || 'Médias similaires';
   }
 
-  function makeStackCard(entry) {
+  function makeStackCard(entry, entryIndex = 0) {
     const mode = normaliseSimilarity(dom.similaritySelect?.value);
     const label = stackEntryLabel(entry, mode);
     const card = textElement('article', 'photo-card stack-card');
     card.dataset.similarityGroup = entry.similarity_group;
     card.dataset.stackSize = String(entry.similarity_size);
+    card.dataset.entryIndex = String(entryIndex);
+    card.dataset.entryKey = entryKey(entry, entryIndex);
+    card.dataset.hydrated = 'true';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'photo-card__open stack-card__open';
@@ -1987,15 +2547,29 @@
   }
 
   function renderGallery({ reset = true } = {}) {
-    const existingCount = reset ? 0 : dom.gallery.querySelectorAll('.photo-card').length;
-    if (reset) dom.gallery.replaceChildren();
+    const existingCards = [...dom.gallery.querySelectorAll('.photo-card')];
+    const existingCount = reset ? 0 : existingCards.length;
+    if (reset) {
+      releaseGalleryWindow();
+      dom.gallery.replaceChildren();
+    }
     dom.gallery.classList.toggle('gallery-grid--grouped', Boolean(state.activeGroup));
-    state.entries.slice(existingCount).forEach((entry) => {
-      const index = state.items.findIndex(photo => String(photo.id) === String(entry.id));
-      dom.gallery.append(entry.is_stack ? makeStackCard(entry) : makePhotoCard(entry, index));
+    state.entries.slice(existingCount).forEach((entry, offset) => {
+      const entryIndex = existingCount + offset;
+      dom.gallery.append(makePhotoShell(entry, entryIndex));
     });
+    while (dom.gallery.querySelectorAll('.photo-card').length > state.entries.length) {
+      const card = dom.gallery.querySelector('.photo-card:last-of-type');
+      if (!card) {
+        break;
+      }
+      releaseCardMedia(card);
+      card.remove();
+    }
     updateResultsMeta();
+    updateGalleryWindowDataset(state.activeWindow);
     if (state.entries.length === 0) {
+      releaseGalleryWindow();
       if (isQualityMode()) {
         renderQualityEmptyState();
       } else {
@@ -2008,9 +2582,11 @@
         }
       }
       showGalleryState('empty');
+      renderDayNavigation();
     } else {
       showGalleryState('grid');
-      scheduleGalleryLayout();
+      observeGalleryCards();
+      renderDayNavigation();
     }
   }
 
@@ -2021,6 +2597,14 @@
   }
 
   async function loadPhotos({ reset = true, preserveViewport = false } = {}) {
+    if (!reset) {
+      const canLoadMore = !state.activeGroup
+        && !state.photosRequest
+        && (state.total !== null ? state.offset < state.total : state.hasMore);
+      if (!canLoadMore) {
+        return;
+      }
+    }
     if (state.photosRequest) {
       state.photosRequest.abort();
     }
@@ -2033,6 +2617,8 @@
     if (reset) {
       state.offset = 0;
       if (!preserveViewport) {
+        releaseGalleryWindow();
+        dom.gallery.replaceChildren();
         state.items = [];
         state.entries = [];
         state.total = null;
@@ -2189,6 +2775,175 @@
       if (state.facetsRequest === controller) {
         state.facetsRequest = null;
       }
+    }
+  }
+
+  function syncCaptureDayUrl() {
+    if (typeof window === 'undefined' || !window.history?.replaceState) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (state.captureDay) {
+      url.searchParams.set('capture_day', state.captureDay);
+    } else {
+      url.searchParams.delete('capture_day');
+    }
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  function visibleCaptureDay() {
+    const indices = [...state.visibleIndices].sort((a, b) => a - b);
+    for (const index of indices) {
+      const day = captureDayFromValue(state.entries[index]?.date);
+      if (day) {
+        return day;
+      }
+    }
+    const fallback = state.entries.find((entry) => captureDayFromValue(entry?.date));
+    return captureDayFromValue(fallback?.date);
+  }
+
+  function renderDayNavigation() {
+    if (!dom.dayNavigation) {
+      return;
+    }
+    const loaded = state.photoDaysLoaded;
+    const loading = state.photoDaysLoading;
+    const days = state.photoDays;
+    const anchor = state.captureDay || visibleCaptureDay();
+    const previous = !loading && anchor ? findPreviousDay(days, anchor) : null;
+    const next = !loading && anchor ? findNextDay(days, anchor) : null;
+    const hasDays = days.length > 0;
+    setHidden(dom.dayNavigation, !state.authenticated);
+    if (dom.dayCurrent) {
+      dom.dayCurrent.textContent = state.captureDay
+        ? formatCaptureDay(state.captureDay)
+        : anchor ? `${formatCaptureDay(anchor)} · tous les jours` : 'Tous les jours';
+      dom.dayCurrent.dataset.day = anchor || '';
+      dom.dayCurrent.setAttribute(
+        'aria-label',
+        state.captureDay ? `Jour sélectionné : ${formatCaptureDay(state.captureDay)}`
+          : anchor ? `Jour visible : ${formatCaptureDay(anchor)} ; tous les jours affichés` : 'Tous les jours',
+      );
+    }
+    if (dom.dayPrevious) {
+      dom.dayPrevious.disabled = loading || !previous;
+      dom.dayPrevious.dataset.day = previous || '';
+    }
+    if (dom.dayNext) {
+      dom.dayNext.disabled = loading || !next;
+      dom.dayNext.dataset.day = next || '';
+    }
+    if (dom.dayClear) {
+      dom.dayClear.disabled = loading || !state.captureDay;
+      setHidden(dom.dayClear, !state.captureDay);
+    }
+    if (dom.dayStatus) {
+      let message = '';
+      if (loading) {
+        message = 'Chargement des jours disponibles…';
+      } else if (!loaded || !hasDays) {
+        message = 'Aucun jour non vide pour les filtres actuels.';
+      } else if (!state.captureDay && !anchor) {
+        message = 'Les jours disponibles apparaîtront ici.';
+      } else if (state.captureDay && !previous && !next) {
+        message = 'Aucun jour précédent ou suivant disponible.';
+      } else if (state.captureDay && !previous) {
+        message = 'Premier jour disponible dans ces filtres.';
+      } else if (state.captureDay && !next) {
+        message = 'Dernier jour disponible dans ces filtres.';
+      } else {
+        message = `${days.length} jour${days.length === 1 ? '' : 's'} disponible${days.length === 1 ? '' : 's'}.`;
+      }
+      dom.dayStatus.textContent = message;
+    }
+  }
+
+  async function loadPhotoDays() {
+    if (!state.authenticated || !dom.dayNavigation) {
+      return;
+    }
+    if (state.photoDaysRequest) {
+      state.photoDaysRequest.abort();
+    }
+    const controller = new AbortController();
+    state.photoDaysRequest = controller;
+    const sequence = ++state.photoDaysSequence;
+    state.photoDaysLoading = true;
+    state.photoDaysLoaded = false;
+    state.photoDays = [];
+    renderDayNavigation();
+    try {
+      const query = buildPhotoDaysQuery(currentFilters());
+      const payload = await fetchJson(`/api/photo-days?${query}`, { signal: controller.signal });
+      if (sequence !== state.photoDaysSequence || controller.signal.aborted) {
+        return;
+      }
+      state.photoDays = normalisePhotoDays(payload?.days);
+      state.photoDaysLoaded = true;
+      let clearedDay = false;
+      if (state.captureDay && !state.photoDays.includes(state.captureDay)) {
+        state.captureDay = '';
+        clearedDay = true;
+        syncCaptureDayUrl();
+        updateFilterCount();
+      }
+      if (clearedDay) {
+        void loadPhotos({ reset: true });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && sequence === state.photoDaysSequence) {
+        state.photoDays = [];
+        state.photoDaysLoaded = true;
+        setMessage(dom.scanStatus, displayErrorMessage(error, 'Les jours disponibles sont indisponibles.'), 'error');
+      }
+    } finally {
+      if (state.photoDaysRequest === controller) {
+        state.photoDaysRequest = null;
+      }
+      if (sequence === state.photoDaysSequence && !controller.signal.aborted) {
+        state.photoDaysLoading = false;
+        renderDayNavigation();
+      }
+    }
+  }
+
+  function scrollToGalleryStart() {
+    const navigationHeight = dom.dayNavigation && !dom.dayNavigation.hidden
+      ? dom.dayNavigation.offsetHeight : 0;
+    const top = dom.gallery.getBoundingClientRect().top + window.scrollY - navigationHeight - 12;
+    window.scrollTo(0, Math.max(0, top));
+    scheduleGalleryWindowUpdate();
+  }
+
+  async function selectCaptureDay(day) {
+    if (!isValidCaptureDay(day) || !state.photoDays.includes(day)) {
+      return;
+    }
+    state.captureDay = day;
+    syncCaptureDayUrl();
+    updateFilterCount();
+    renderDayNavigation();
+    const sequence = state.photosSequence + 1;
+    await loadPhotos({ reset: true });
+    if (state.photosSequence === sequence && state.captureDay === day) {
+      scrollToGalleryStart();
+    }
+  }
+
+  async function resetCaptureDay() {
+    if (!state.captureDay) {
+      renderDayNavigation();
+      return;
+    }
+    state.captureDay = '';
+    syncCaptureDayUrl();
+    updateFilterCount();
+    renderDayNavigation();
+    const sequence = state.photosSequence + 1;
+    await loadPhotos({ reset: true });
+    if (state.photosSequence === sequence && !state.captureDay) {
+      scrollToGalleryStart();
     }
   }
 
@@ -2985,6 +3740,7 @@
     document.documentElement.style.setProperty('--tile-size', `${size}px`);
     dom.gridSizeValue.textContent = `${size}px`;
     if (dom.gallery && !dom.gallery.hidden) {
+      invalidatePlaceholderGeometry();
       scheduleGalleryLayout();
     }
   }
@@ -2995,6 +3751,13 @@
     }
     state.searchTimer = window.setTimeout(() => {
       state.searchTimer = null;
+      clearGroupContext();
+      if (state.captureDay) {
+        state.captureDay = '';
+        syncCaptureDayUrl();
+      }
+      updateFilterCount();
+      void loadPhotoDays();
       void loadPhotos({ reset: true });
     }, 280);
   }
@@ -3984,8 +4747,13 @@
   function onFilterChanged(event) {
     const previousManager = state.analysisViewManager;
     clearGroupContext();
+    if (state.captureDay) {
+      state.captureDay = '';
+      syncCaptureDayUrl();
+    }
     if (event?.target === dom.importedOnlyFilter && dom.importedOnlyFilter.checked) {
       clearFiltersForImportedOnly();
+      syncCaptureDayUrl();
     }
     if (event?.target === dom.similaritySelect && !isQualityMode() && dom.qualitySensitivity) {
       dom.qualitySensitivity.value = 'medium';
@@ -3994,6 +4762,7 @@
     const nextManager = currentAnalysisManager();
     switchAnalysisView(nextManager);
     updateFilterCount();
+    void loadPhotoDays();
     void loadPhotos({ reset: true });
     if (previousManager !== nextManager || event?.target === dom.similaritySelect) {
       void refreshAnalysisStatus({ manager: nextManager });
@@ -4017,6 +4786,7 @@
     if (state.galleryLayoutWidth !== null && Math.abs(width - state.galleryLayoutWidth) < 0.5) {
       return;
     }
+    invalidatePlaceholderGeometry();
     scheduleGalleryLayout();
   }
 
@@ -4044,7 +4814,16 @@
       void cancelSimilarityAnalysis();
     });
     dom.gridSize.addEventListener('input', updateGridSize);
-    dom.loadMore.addEventListener('click', () => loadPhotos({ reset: false }));
+    dom.loadMore.addEventListener('click', () => {
+      if (!dom.loadMore.disabled && !dom.loadMore.hidden) {
+        void loadPhotos({ reset: false });
+      }
+    });
+    dom.dayPrevious?.addEventListener('click', () => selectCaptureDay(dom.dayPrevious.dataset.day));
+    dom.dayNext?.addEventListener('click', () => selectCaptureDay(dom.dayNext.dataset.day));
+    dom.dayClear?.addEventListener('click', resetCaptureDay);
+    dom.gallery.addEventListener('focusin', onGalleryFocusIn);
+    dom.gallery.addEventListener('focusout', onGalleryFocusOut);
     dom.scheduleZeroButton.addEventListener('click', () => {
       void prepareScheduleZeroConfirmation();
     });

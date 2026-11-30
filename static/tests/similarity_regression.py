@@ -1,11 +1,12 @@
 """Read-only acceptance against live similarity API and real Chromium."""
 import json
+import os
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-BASE = 'https://arcturus.tail38ed6c.ts.net:9443'
+BASE = os.environ.get('LUMEN_BASE_URL', 'https://arcturus.tail38ed6c.ts.net:9443')
 RESULTS = Path(__file__).resolve().parents[2] / 'qa/results/similarity'
 
 
@@ -122,7 +123,10 @@ def main():
                 page.screenshot(path=str(RESULTS/f'{mode}-group-{width}.png'))
                 page.locator('#group-back').click()
                 page.wait_for_function('document.querySelector("#group-navigation").hidden')
-                assert handle.evaluate('el=>el.isConnected'),'Stack DOM must be restored, not rebuilt'
+                restored = page.locator(f'.stack-card[data-similarity-group="{token}"]')
+                assert restored.count() == 1, 'Return must restore the exact stack identity'
+                assert restored.get_attribute('data-stack-size') == str(size)
+                page.wait_for_function('(token)=>{const card=document.querySelector(`.stack-card[data-similarity-group="${token}"]`);return card?.dataset.hydrated==="true"}',arg=token)
                 page.wait_for_function('(y)=>Math.abs(scrollY-y)<2',arg=scroll)
                 before=page.locator('.photo-card').count()
                 if page.locator('#load-more').is_visible():

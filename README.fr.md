@@ -108,6 +108,16 @@ Le scanner refuse les chemins qui sortent des racines configurées par des liens
 4. La similarité est une opération manuelle distincte. Après le scan du catalogue, cliquer sur **Analyser** ou appeler `POST /api/similarity/analyze` ; l’apparition d’un fichier ne signifie pas qu’il a rejoint une analyse terminée.
 5. Les notes, annotations et métadonnées de maintenance sont conservées lorsqu’un fichier inchangé est rescanné.
 
+## Défilement à mémoire limitée et navigation par jour
+
+La galerie ne conserve les images et les commandes complètes que pour les pages visibles et leurs voisines (pages de 24 éléments). Les médias éloignés sont remplacés par des emplacements légers ; leurs sources d’images et leurs contrôles sont libérés. Revenir en arrière les recharge à la demande sans modifier la hauteur de la grille. Les métadonnées des éléments parcourus restent disponibles pour la navigation et la visionneuse : ce mécanisme limite les ressources d’image actives, pas toute la mémoire interne du navigateur.
+
+La barre **Jour précédent / Jour suivant** reste accessible pendant le défilement. Elle rejoint le premier média du jour de prise de vue précédent ou suivant contenant des résultats, en conservant les filtres et le tri. Les jours vides sont sautés ; « précédent » signifie une date plus ancienne, même avec un tri décroissant. **Tous les jours** retire uniquement ce filtre exact, et **Charger la suite** reste disponible pour la pagination habituelle. Les limites de période saisies dans les filtres restent respectées.
+
+L’API `GET /api/photo-days` donne les jours non vides correspondant aux mêmes filtres, y compris les groupes et la revue qualité. `GET /api/photos?capture_day=2025-06-20` limite les résultats à un jour exact (`AAAA-MM-JJ`, date réelle). Ne pas transmettre `capture_day` à `/api/photo-days` : la liste doit conserver les jours voisins. Les dates absentes ou invalides ne fournissent pas de destination.
+
+Ce recyclage réduit la pression mémoire lors des longues sessions ; il ne constitue pas un diagnostic certain de tous les crashs de navigateur. Les originaux et les notes restent inchangés.
+
 ## Gestion des médias
 
 ### Photos et RAW

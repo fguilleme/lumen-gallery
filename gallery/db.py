@@ -595,6 +595,7 @@ class Database:
         directory: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        capture_day: str | None = None,
         iso_min: float | None = None,
         iso_max: float | None = None,
         rating: int | None = None,
@@ -647,6 +648,9 @@ class Database:
         if date_to:
             clauses.append("substr(date, 1, 10) <= ?")
             params.append(date_to[:10])
+        if capture_day is not None:
+            clauses.append("substr(date, 1, 10) = ?")
+            params.append(capture_day)
         if iso_min is not None:
             clauses.append("iso >= ?")
             params.append(iso_min)
@@ -679,6 +683,7 @@ class Database:
         directory: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        capture_day: str | None = None,
         iso_min: float | None = None,
         iso_max: float | None = None,
         rating: int | None = None,
@@ -698,6 +703,7 @@ class Database:
             directory=directory,
             date_from=date_from,
             date_to=date_to,
+            capture_day=capture_day,
             iso_min=iso_min,
             iso_max=iso_max,
             rating=rating,

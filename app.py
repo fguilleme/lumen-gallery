@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import date as calendar_date, datetime, timezone
 import hashlib
 import hmac
 import ipaddress
@@ -185,6 +185,60 @@ def _quality_group_tokens(row: dict[str, Any]) -> list[str]:
     if flags.intersection({"dark", "bright"}):
         derived.append("quality:exposure")
     return derived
+
+
+def _validate_capture_day(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise HTTPException(status_code=422, detail="Invalid capture_day")
+    try:
+        calendar_date.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid capture_day") from exc
+    return value
+
+
+def _row_capture_day(row: dict[str, Any]) -> str | None:
+    value = row.get("date")
+    if not isinstance(value, str):
+        return None
+    match = re.match(r"^(\d{4}-\d{2}-\d{2})(?:$|[T ])", value)
+    if not match:
+        return None
+    day = match.group(1)
+    try:
+        calendar_date.fromisoformat(day)
+    except ValueError:
+        return None
+    return day
+
+
+def _unique_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for row in rows:
+        try:
+            photo_id = int(row["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if photo_id in seen:
+            continue
+        seen.add(photo_id)
+        unique.append(row)
+    return unique
+
+
+def _photo_day_counts(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    counts: dict[str, int] = {}
+    valid_rows = 0
+    for row in _unique_rows(rows):
+        day = _row_capture_day(row)
+        if day is None:
+            continue
+        counts[day] = counts.get(day, 0) + 1
+        valid_rows += 1
+    return ([{"day": day, "count": counts[day]} for day in sorted(counts)], valid_rows)
 
 
 def _safe_original_name(filename: str | None) -> str:
@@ -414,32 +468,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         quality_manager.cancel()
         return quality_manager.snapshot()
 
-    @app.get("/api/photos")
-    def photos(
+    def _validate_photo_query(
         request: Request,
-        q: str | None = None,
-        camera: str | None = None,
-        lens: str | None = None,
-        format: str | None = None,
-        media_type: Literal["photo", "video"] | None = Query(None),
-        imported_only: bool = Query(False),
-        directory: str | None = Query(None),
-        similarity: Literal["near", "content", "quality"] | None = Query(None),
-        similarity_view: Literal["stacks"] | None = Query(None),
-        similarity_group: str | None = Query(None, max_length=100),
-        quality_sensitivity: Literal["low", "medium", "high"] = Query("medium"),
-        date_from: str | None = None,
-        date_to: str | None = None,
-        iso_min: float | None = None,
-        iso_max: float | None = None,
-        rating: int | None = Query(None, ge=0, le=4),
-        rating_min: int | None = Query(None, ge=0, le=4),
-        deletion_status: Literal["scheduled"] | None = Query(None),
-        sort: str = Query("date_desc"),
-        offset: int = Query(0, ge=0),
-        limit: int = Query(60, ge=1, le=200),
-        _: None = Depends(require_session),
-    ) -> dict[str, Any]:
+        *,
+        similarity: str | None,
+        similarity_view: str | None,
+        similarity_group: str | None,
+        quality_sensitivity: str,
+        sort: str,
+    ) -> None:
         if sort not in SORT_SQL:
             raise HTTPException(status_code=422, detail="Invalid sort")
         if (similarity_view or similarity_group) and not similarity:
@@ -459,7 +496,118 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             if similarity_view or not valid_group:
                 raise HTTPException(status_code=422, detail="Invalid similarity group")
+
+    def _photo_filters(
+        *,
+        q: str | None,
+        camera: str | None,
+        lens: str | None,
+        format: str | None,
+        media_type: str | None,
+        imported_only: bool,
+        directory: str | None,
+        date_from: str | None,
+        date_to: str | None,
+        iso_min: float | None,
+        iso_max: float | None,
+        rating: int | None,
+        rating_min: int | None,
+        deletion_status: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "q": q,
+            "camera": camera,
+            "lens": lens,
+            "format": format,
+            "media_type": media_type,
+            "imported_only": imported_only,
+            "directory": directory,
+            "date_from": date_from,
+            "date_to": date_to,
+            "iso_min": iso_min,
+            "iso_max": iso_max,
+            "rating": rating,
+            "rating_min": rating_min,
+            "deletion_status": deletion_status,
+        }
+
+    def _query_rows(
+        *,
+        filters: dict[str, Any],
+        capture_day: str | None,
+        similarity: str | None,
+        similarity_group: str | None,
+        quality_sensitivity: str,
+        sort: str,
+        offset: int,
+        limit: int,
+        all_members: bool = False,
+    ) -> tuple[list[dict[str, Any]], int, int | None]:
+        unpaged = all_members or bool(similarity)
         rows, total = database.list_photos(
+            **filters,
+            capture_day=capture_day,
+            sort=sort,
+            offset=0 if unpaged else offset,
+            limit=1000000000 if unpaged else limit,
+        )
+        if similarity == "quality":
+            annotated = quality_manager.annotate_and_sort(rows, quality_sensitivity)
+            flagged = [row for row in annotated if row.get("quality_flags")]
+            media_total = len(flagged)
+            if similarity_group:
+                flagged = [
+                    row
+                    for row in flagged
+                    if similarity_group in _quality_group_tokens(row)
+                ]
+            return flagged, len(flagged), media_total
+        if similarity:
+            if similarity_group:
+                rows = similarity_manager.annotate_and_sort(rows, similarity, keep_singletons=True)
+                rows = [row for row in rows if row.get("similarity_group") == similarity_group]
+                total = len(rows)
+            else:
+                rows = similarity_manager.annotate_and_sort(rows, similarity)
+        return rows, total, None
+
+    @app.get("/api/photos")
+    def photos(
+        request: Request,
+        q: str | None = None,
+        camera: str | None = None,
+        lens: str | None = None,
+        format: str | None = None,
+        media_type: Literal["photo", "video"] | None = Query(None),
+        imported_only: bool = Query(False),
+        directory: str | None = Query(None),
+        similarity: Literal["near", "content", "quality"] | None = Query(None),
+        similarity_view: Literal["stacks"] | None = Query(None),
+        similarity_group: str | None = Query(None, max_length=100),
+        quality_sensitivity: Literal["low", "medium", "high"] = Query("medium"),
+        capture_day: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        iso_min: float | None = None,
+        iso_max: float | None = None,
+        rating: int | None = Query(None, ge=0, le=4),
+        rating_min: int | None = Query(None, ge=0, le=4),
+        deletion_status: Literal["scheduled"] | None = Query(None),
+        sort: str = Query("date_desc"),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(60, ge=1, le=200),
+        _: None = Depends(require_session),
+    ) -> dict[str, Any]:
+        capture_day = _validate_capture_day(capture_day)
+        _validate_photo_query(
+            request,
+            similarity=similarity,
+            similarity_view=similarity_view,
+            similarity_group=similarity_group,
+            quality_sensitivity=quality_sensitivity,
+            sort=sort,
+        )
+        filters = _photo_filters(
             q=q,
             camera=camera,
             lens=lens,
@@ -474,17 +622,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rating=rating,
             rating_min=rating_min,
             deletion_status=deletion_status,
+        )
+        rows, total, quality_media_total = _query_rows(
+            filters=filters,
+            capture_day=capture_day,
+            similarity=similarity,
+            similarity_group=similarity_group,
+            quality_sensitivity=quality_sensitivity,
             sort=sort,
-            offset=0 if similarity else offset,
-            limit=1000000000 if similarity else limit,
+            offset=offset,
+            limit=limit,
         )
         if similarity == "quality":
-            sensitivity = quality_sensitivity
-            annotated = quality_manager.annotate_and_sort(rows, sensitivity)
             # Quality mode is a flagged-photo view: unflagged and unanalyzed
             # rows never become individual cards or pile members.
-            flagged = [row for row in annotated if row.get("quality_flags")]
-            media_total = len(flagged)
+            flagged = rows
+            media_total = quality_media_total if quality_media_total is not None else len(flagged)
             if similarity_group:
                 flagged = [
                     row
@@ -561,12 +714,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
 
         if similarity:
-            if similarity_group:
-                rows = similarity_manager.annotate_and_sort(rows, similarity, keep_singletons=True)
-                rows = [row for row in rows if row.get("similarity_group") == similarity_group]
-                total = len(rows)
-            else:
-                rows = similarity_manager.annotate_and_sort(rows, similarity)
             if similarity_view == "stacks":
                 entries: list[dict[str, Any]] = []
                 groups: dict[str, dict[str, Any]] = {}
@@ -589,6 +736,72 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return {"items": items, "total": len(entries), "media_total": total}
             rows = rows[offset:offset + limit]
         return {"items": [_item(row) for row in rows], "total": total}
+
+    @app.get("/api/photo-days")
+    def photo_days(
+        request: Request,
+        q: str | None = None,
+        camera: str | None = None,
+        lens: str | None = None,
+        format: str | None = None,
+        media_type: Literal["photo", "video"] | None = Query(None),
+        imported_only: bool = Query(False),
+        directory: str | None = Query(None),
+        similarity: Literal["near", "content", "quality"] | None = Query(None),
+        similarity_view: Literal["stacks"] | None = Query(None),
+        similarity_group: str | None = Query(None, max_length=100),
+        quality_sensitivity: Literal["low", "medium", "high"] = Query("medium"),
+        date_from: str | None = None,
+        date_to: str | None = None,
+        iso_min: float | None = None,
+        iso_max: float | None = None,
+        rating: int | None = Query(None, ge=0, le=4),
+        rating_min: int | None = Query(None, ge=0, le=4),
+        deletion_status: Literal["scheduled"] | None = Query(None),
+        sort: str = Query("date_desc"),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(60, ge=1, le=200),
+        _: None = Depends(require_session),
+    ) -> dict[str, Any]:
+        if "capture_day" in request.query_params:
+            raise HTTPException(status_code=422, detail="capture_day is not supported")
+        _validate_photo_query(
+            request,
+            similarity=similarity,
+            similarity_view=similarity_view,
+            similarity_group=similarity_group,
+            quality_sensitivity=quality_sensitivity,
+            sort=sort,
+        )
+        filters = _photo_filters(
+            q=q,
+            camera=camera,
+            lens=lens,
+            format=format,
+            media_type=media_type,
+            imported_only=imported_only,
+            directory=directory,
+            date_from=date_from,
+            date_to=date_to,
+            iso_min=iso_min,
+            iso_max=iso_max,
+            rating=rating,
+            rating_min=rating_min,
+            deletion_status=deletion_status,
+        )
+        rows, _catalogue_total, _quality_media_total = _query_rows(
+            filters=filters,
+            capture_day=None,
+            similarity=similarity,
+            similarity_group=similarity_group,
+            quality_sensitivity=quality_sensitivity,
+            sort=sort,
+            offset=offset,
+            limit=limit,
+            all_members=True,
+        )
+        days, total = _photo_day_counts(rows)
+        return {"days": days, "total": total}
 
     @app.get("/api/facets")
     def facets(_: None = Depends(require_session)) -> dict[str, Any]:

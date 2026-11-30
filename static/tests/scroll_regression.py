@@ -311,19 +311,26 @@ def inspect_viewer_sizes(page: Page) -> dict[str, Any]:
         assert position_before_swipe != position_after_swipe, result
         measurements.append(result)
 
-    portrait_name = page.evaluate(
+    portrait_id = page.evaluate(
         """async () => {
           const response = await fetch('/api/photos?sort=date_desc&offset=0&limit=200');
           const payload = await response.json();
-          return payload.items.find((item) => Number(item.height) > Number(item.width))?.name || null;
+          return payload.items.find((item) => item.media_type !== 'video' && Number(item.height) > Number(item.width))?.id ?? null;
         }"""
     )
-    assert portrait_name, "live gallery has no portrait photo for viewer regression"
-    page.locator("#search-input").fill(portrait_name)
-    page.wait_for_function(
-        "document.querySelectorAll('.photo-card').length === 1", timeout=30_000
-    )
-    page.locator(".photo-card__open").first.click()
+    assert portrait_id is not None, "live gallery has no portrait photo for viewer regression"
+    # The public UI deliberately has no text search; page to a real portrait.
+    card = page.locator(f'.photo-card[data-photo-id="{portrait_id}"]')
+    for _ in range(10):
+        if card.count():
+            break
+        previous_count = page.locator('.photo-card').count()
+        page.locator('#load-more').click()
+        page.wait_for_function('(n)=>document.querySelectorAll(".photo-card").length>n',arg=previous_count)
+    assert card.count() == 1
+    card.scroll_into_view_if_needed()
+    card.locator('.photo-card__open').wait_for()
+    card.locator('.photo-card__open').click(position={'x':20,'y':20})
     page.locator("#lightbox").wait_for(state="visible", timeout=10_000)
     page.wait_for_function("document.querySelector('#lightbox-image').naturalWidth > 0", timeout=30_000)
     portrait = page.evaluate(
@@ -408,7 +415,7 @@ def inspect_mobile_focus_zoom(page: Page) -> dict[str, Any]:
           scrollWidth: document.documentElement.scrollWidth,
         })"""
     )
-    page.locator("#search-input").focus()
+    page.locator("#directory-filter").focus()
     page.wait_for_timeout(80)
     scaled_after = page.evaluate(
         """() => ({
@@ -428,7 +435,7 @@ def inspect_mobile_focus_zoom(page: Page) -> dict[str, Any]:
         })"""
     )
     focused = []
-    for selector in ("#search-input", "#camera-filter", "#date-from", "#iso-min"):
+    for selector in ("#lens-filter", "#camera-filter", "#date-from", "#iso-min"):
         page.locator(selector).focus()
         page.wait_for_timeout(80)
         focused.append(
