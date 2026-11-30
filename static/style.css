@@ -1528,10 +1528,15 @@ select option {
   max-width: 100%;
   flex: 1 1 10rem;
   color: var(--ochre-soft);
-  font-size: 0.72rem;
+  background: var(--chrome);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.6rem;
+  color-scheme: dark;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.25;
-  overflow-wrap: anywhere;
   text-align: center;
 }
 

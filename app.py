@@ -355,7 +355,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = settings.project_dir / "static" / "index.html"
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Gallery frontend is not installed")
-        return FileResponse(path, media_type="text/html")
+        return FileResponse(
+            path, media_type="text/html",
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     app.mount("/static", StaticFiles(directory=settings.project_dir / "static", check_dir=False), name="static")
 

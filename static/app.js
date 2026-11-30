@@ -2816,9 +2816,13 @@
     const hasDays = days.length > 0;
     setHidden(dom.dayNavigation, !state.authenticated);
     if (dom.dayCurrent) {
-      dom.dayCurrent.textContent = state.captureDay
-        ? formatCaptureDay(state.captureDay)
-        : anchor ? `${formatCaptureDay(anchor)} · tous les jours` : 'Tous les jours';
+      // Do not overwrite a partially chosen native date while its picker is open.
+      if (document.activeElement !== dom.dayCurrent) {
+        dom.dayCurrent.value = anchor || '';
+      }
+      dom.dayCurrent.disabled = loading || !hasDays;
+      dom.dayCurrent.min = days[0] || '';
+      dom.dayCurrent.max = days[days.length - 1] || '';
       dom.dayCurrent.dataset.day = anchor || '';
       dom.dayCurrent.setAttribute(
         'aria-label',
@@ -4822,6 +4826,18 @@
     dom.dayPrevious?.addEventListener('click', () => selectCaptureDay(dom.dayPrevious.dataset.day));
     dom.dayNext?.addEventListener('click', () => selectCaptureDay(dom.dayNext.dataset.day));
     dom.dayClear?.addEventListener('click', resetCaptureDay);
+    dom.dayCurrent?.addEventListener('change', () => {
+      const day = dom.dayCurrent.value;
+      if (day === state.captureDay) return;
+      if (isValidCaptureDay(day) && state.photoDays.includes(day)) {
+        void selectCaptureDay(day);
+      } else {
+        dom.dayCurrent.value = state.captureDay || visibleCaptureDay() || '';
+        if (day && dom.dayStatus) {
+          dom.dayStatus.textContent = 'Aucun média pour cette date dans les filtres actuels. Choisissez un autre jour.';
+        }
+      }
+    });
     dom.gallery.addEventListener('focusin', onGalleryFocusIn);
     dom.gallery.addEventListener('focusout', onGalleryFocusOut);
     dom.scheduleZeroButton.addEventListener('click', () => {
