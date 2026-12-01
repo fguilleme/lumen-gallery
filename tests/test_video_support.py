@@ -190,8 +190,9 @@ def test_real_mp4_and_mov_scan_with_video_metadata_and_filters(tmp_path: Path):
         assert isinstance(item["camera"], str)
         assert isinstance(item["lens"], str)
         assert item["stream_url"] == f"/api/photos/{item['id']}/stream"
-        assert item["thumb_url"] == f"/api/photos/{item['id']}/thumb"
-        assert item["preview_url"] == f"/api/photos/{item['id']}/preview"
+        version = f"{(source / item['name']).stat().st_mtime_ns}-{item['size']}"
+        assert item["thumb_url"] == f"/api/photos/{item['id']}/thumb?v={version}"
+        assert item["preview_url"] == f"/api/photos/{item['id']}/preview?v={version}"
         assert item["download_url"] == f"/api/photos/{item['id']}/download"
 
     assert client.get("/api/photos", params={"media_type": "photo"}).json() == {

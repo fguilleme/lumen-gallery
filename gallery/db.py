@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import calendar
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
+from datetime import date as calendar_date
 from datetime import datetime, timezone
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Iterable, Iterator
@@ -220,30 +222,46 @@ class Database:
         return dict(row) if row is not None else None
 
     @staticmethod
-    def _photo_select() -> str:
-        return """
-            SELECT p.*,
-                   (
-                       SELECT scheduled_at FROM deletion_jobs
-                       WHERE media_id = p.id AND status = 'scheduled'
-                       ORDER BY id DESC LIMIT 1
-                   ) AS deletion_scheduled_at,
-                   (
-                       SELECT due_at FROM deletion_jobs
-                       WHERE media_id = p.id AND status = 'scheduled'
-                       ORDER BY id DESC LIMIT 1
-                   ) AS delete_after,
-                   (
-                       SELECT status FROM deletion_jobs
-                       WHERE media_id = p.id AND status = 'scheduled'
-                       ORDER BY id DESC LIMIT 1
-                   ) AS deletion_status,
-                   EXISTS(
-                       SELECT 1 FROM deletion_jobs
-                       WHERE media_id = p.id AND status = 'trashed'
-                   ) AS is_trashed
-            FROM photos AS p
-        """
+    def _photo_select(projection: str = "full") -> str:
+        if projection == "full":
+            columns = """
+                p.*,
+                (
+                    SELECT scheduled_at FROM deletion_jobs
+                    WHERE media_id = p.id AND status = 'scheduled'
+                    ORDER BY id DESC LIMIT 1
+                ) AS deletion_scheduled_at,
+                (
+                    SELECT due_at FROM deletion_jobs
+                    WHERE media_id = p.id AND status = 'scheduled'
+                    ORDER BY id DESC LIMIT 1
+                ) AS delete_after,
+                (
+                    SELECT status FROM deletion_jobs
+                    WHERE media_id = p.id AND status = 'scheduled'
+                    ORDER BY id DESC LIMIT 1
+                ) AS deletion_status,
+                EXISTS(
+                    SELECT 1 FROM deletion_jobs
+                    WHERE media_id = p.id AND status = 'trashed'
+                ) AS is_trashed
+            """
+        elif projection == "days":
+            columns = """
+                p.id,
+                p.date,
+                p.path,
+                p.size,
+                p.mtime_ns,
+                p.media_type,
+                EXISTS(
+                    SELECT 1 FROM deletion_jobs
+                    WHERE media_id = p.id AND status = 'trashed'
+                ) AS is_trashed
+            """
+        else:
+            raise ValueError("invalid photo projection")
+        return f"SELECT {columns} FROM photos AS p"
 
     @staticmethod
     def _utc_now(value: datetime | None = None) -> datetime:
@@ -692,6 +710,7 @@ class Database:
         sort: str = "date_desc",
         offset: int = 0,
         limit: int = 60,
+        projection: str = "full",
     ) -> tuple[list[dict[str, Any]], int]:
         clauses, params = self._where(
             q=q,
@@ -712,15 +731,88 @@ class Database:
         )
         where = " AND ".join(clauses)
         order = SORT_SQL[sort]
+        select = self._photo_select(projection)
         with self.connect() as connection:
             total = int(
                 connection.execute(f"SELECT COUNT(*) FROM photos AS p WHERE {where}", params).fetchone()[0]
             )
             rows = connection.execute(
-                f"{self._photo_select()} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                f"{select} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
                 [*params, limit, offset],
             ).fetchall()
         return [dict(row) for row in rows], total
+
+    @staticmethod
+    def _valid_capture_day(value: Any) -> str | None:
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return None
+        try:
+            calendar_date.fromisoformat(value)
+        except ValueError:
+            return None
+        return value
+
+    def photo_day_counts(
+        self,
+        *,
+        q: str | None = None,
+        camera: str | None = None,
+        lens: str | None = None,
+        format: str | None = None,
+        media_type: str | None = None,
+        imported_only: bool = False,
+        directory: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        iso_min: float | None = None,
+        iso_max: float | None = None,
+        rating: int | None = None,
+        rating_min: int | None = None,
+        deletion_status: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count valid capture days without materializing photo payloads."""
+        clauses, params = self._where(
+            q=q,
+            camera=camera,
+            lens=lens,
+            format=format,
+            media_type=media_type,
+            imported_only=imported_only,
+            directory=directory,
+            date_from=date_from,
+            date_to=date_to,
+            iso_min=iso_min,
+            iso_max=iso_max,
+            rating=rating,
+            rating_min=rating_min,
+            deletion_status=deletion_status,
+        )
+        # Match _row_capture_day: only a bare date or a date followed by a
+        # separator can be a capture day. Calendar validity is checked below.
+        clauses.append("(length(p.date) = 10 OR substr(p.date, 11, 1) IN ('T', ' '))")
+        where = " AND ".join(clauses)
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT substr(p.date, 1, 10) AS day, COUNT(*) AS count
+                FROM photos AS p
+                WHERE {where}
+                GROUP BY substr(p.date, 1, 10)
+                ORDER BY substr(p.date, 1, 10) ASC
+                """,
+                params,
+            ).fetchall()
+
+        days: list[dict[str, Any]] = []
+        total = 0
+        for row in rows:
+            day = self._valid_capture_day(row["day"])
+            if day is None:
+                continue
+            count = int(row["count"])
+            days.append({"day": day, "count": count})
+            total += count
+        return days, total
 
     def facets(self) -> dict[str, Any]:
         with self.connect() as connection:

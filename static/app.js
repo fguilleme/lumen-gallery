@@ -1486,7 +1486,7 @@
       similarityView: state.activeGroup ? '' : 'stacks',
       similarityGroup: state.activeGroup,
       offset: state.offset,
-      limit: state.activeGroup ? 200 : PAGE_SIZE,
+      limit: PAGE_SIZE,
     };
   }
 
@@ -1706,7 +1706,7 @@
       ? loadedCount < state.total
       : state.hasMore;
     setHidden(dom.loadMore, !canLoadMore);
-    dom.loadMore.disabled = false;
+    dom.loadMore.disabled = Boolean(state.photosRequest);
   }
 
   function appendPhotoMetadata(parent, photo) {
@@ -2449,12 +2449,13 @@
     dom.groupTitle.textContent = similarityGroupTitle(entry, dom.similaritySelect.value);
     dom.groupNavigation.hidden = false;
     void loadPhotoDays();
-    await loadPhotos({ reset: true });
-    if (state.activeGroup === entry.similarity_group) {
-      const top = dom.groupNavigation.getBoundingClientRect().top + window.scrollY - 12;
-      window.scrollTo(0, Math.max(0, top));
-      dom.groupTitle.focus({ preventScroll: true });
-    }
+    await loadPhotos({ reset: true, onFirstPage: () => {
+      if (state.activeGroup === entry.similarity_group) {
+        const top = dom.groupNavigation.getBoundingClientRect().top + window.scrollY - 12;
+        window.scrollTo(0, Math.max(0, top));
+        dom.groupTitle.focus({ preventScroll: true });
+      }
+    } });
   }
 
   function backToStacks() {
@@ -2596,10 +2597,9 @@
     updateResultsMeta();
   }
 
-  async function loadPhotos({ reset = true, preserveViewport = false } = {}) {
+  async function loadPhotos({ reset = true, preserveViewport = false, onFirstPage = null } = {}) {
     if (!reset) {
-      const canLoadMore = !state.activeGroup
-        && !state.photosRequest
+      const canLoadMore = !state.photosRequest
         && (state.total !== null ? state.offset < state.total : state.hasMore);
       if (!canLoadMore) {
         return;
@@ -2614,9 +2614,15 @@
     const preservedScroll = preserveViewport
       ? { left: window.scrollX, top: window.scrollY }
       : null;
+    const requestStatus = document.getElementById('gallery-request-status');
+    const hadDisplayedGallery = dom.gallery.childElementCount > 0;
+    if (requestStatus) {
+      requestStatus.textContent = 'Chargement des médias…';
+      setHidden(requestStatus, false);
+    }
     if (reset) {
       state.offset = 0;
-      if (!preserveViewport) {
+      if (!preserveViewport && !hadDisplayedGallery) {
         releaseGalleryWindow();
         dom.gallery.replaceChildren();
         state.items = [];
@@ -2624,6 +2630,9 @@
         state.total = null;
         showGalleryState('loading');
         updateResultsMeta();
+      } else {
+        // Keep usable photos on screen until the new first page is available.
+        dom.gallery.setAttribute('aria-busy', 'true');
       }
     }
 
@@ -2643,17 +2652,6 @@
       const reportedTotal = finiteNumber(payload?.total);
       if (!isQualityMode() && !state.activeGroup && reportedTotal !== null) {
         state.catalogueTotal = reportedTotal;
-      }
-      if (state.activeGroup && reportedTotal !== null) {
-        while (incoming.length < reportedTotal) {
-          const moreQuery = buildPhotoQuery({ ...filters, offset: incoming.length, limit: 200 });
-          const more = await fetchJson(`/api/photos?${moreQuery}`, { signal: controller.signal });
-          if (sequence !== state.photosSequence || controller.signal.aborted) return;
-          if (!Array.isArray(more?.items) || more.items.length === 0) {
-            throw new Error('Le groupe a changé pendant son ouverture. Réessayez.');
-          }
-          incoming.push(...more.items.map(withNormalisedRating));
-        }
       }
       const requestedMediaType = currentFilters().mediaType;
       const mediaContractAvailable = hasMediaTypeContract(incoming);
@@ -2680,12 +2678,46 @@
       state.offset = state.entries.length;
       state.hasMore = !state.activeGroup && incoming.length >= PAGE_SIZE;
       renderGallery({ reset });
+      if (typeof onFirstPage === 'function') onFirstPage();
+      if (state.activeGroup && reportedTotal !== null) {
+        if (requestStatus) requestStatus.textContent = 'Chargement de la suite en arrière-plan…';
+        // Publish the first page before fetching any later group metadata.
+        // Image requests run independently; no image decode is awaited here.
+        while (state.entries.length < reportedTotal) {
+          const moreQuery = buildPhotoQuery({ ...filters, offset: state.entries.length, limit: 200 });
+          const more = await fetchJson(`/api/photos?${moreQuery}`, { signal: controller.signal });
+          if (sequence !== state.photosSequence || controller.signal.aborted) return;
+          if (!Array.isArray(more?.items) || more.items.length === 0) {
+            throw new Error('La suite du groupe est indisponible. Réessayez avec « Charger la suite ».');
+          }
+          const chunk = more.items.map(withNormalisedRating);
+          if (requestedMediaType && !matchesMediaTypeFilter(chunk, requestedMediaType)) {
+            throw new Error('La suite du groupe ne respecte pas le filtre de média.');
+          }
+          const current = new Map(state.items.map(item => [String(item.id), item]));
+          state.entries = state.entries.map(entry => entry.is_stack ? entry : current.get(String(entry.id)) || entry).concat(chunk);
+          state.items = state.entries.filter(item => !item.is_stack);
+          state.offset = state.entries.length;
+          renderGallery({ reset: false });
+          if (isLightboxOpen() && state.lightboxIndex >= 0) {
+            // Growing the collection must not reset or refetch the open media.
+            dom.lightboxPosition.textContent = `${state.lightboxIndex + 1} / ${state.items.length}`;
+            dom.lightboxPrevious.disabled = state.lightboxIndex <= 0;
+            dom.lightboxNext.disabled = state.lightboxIndex >= state.items.length - 1;
+          }
+        }
+      }
       if (preservedScroll) {
         window.scrollTo(preservedScroll.left, preservedScroll.top);
         window.requestAnimationFrame(() => window.scrollTo(preservedScroll.left, preservedScroll.top));
       }
     } catch (error) {
       if (controller.signal.aborted || sequence !== state.photosSequence) {
+        return;
+      }
+      if (dom.gallery.childElementCount > 0 && state.entries.length > 0) {
+        dom.gallery.removeAttribute('aria-busy');
+        setMessage(dom.scanStatus, displayErrorMessage(error, 'La suite des médias n’a pas pu être chargée.'), 'error');
         return;
       }
       if (reset && !preserveViewport) {
@@ -2700,6 +2732,8 @@
     } finally {
       if (state.photosRequest === controller) {
         state.photosRequest = null;
+        setHidden(requestStatus, true);
+        updateResultsMeta();
       }
     }
   }
@@ -2816,13 +2850,8 @@
     const hasDays = days.length > 0;
     setHidden(dom.dayNavigation, !state.authenticated);
     if (dom.dayCurrent) {
-      // Do not overwrite a partially chosen native date while its picker is open.
-      if (document.activeElement !== dom.dayCurrent) {
-        dom.dayCurrent.value = anchor || '';
-      }
+      dom.dayCurrent.textContent = anchor ? formatCaptureDay(anchor) : 'Choisir une date';
       dom.dayCurrent.disabled = loading || !hasDays;
-      dom.dayCurrent.min = days[0] || '';
-      dom.dayCurrent.max = days[days.length - 1] || '';
       dom.dayCurrent.dataset.day = anchor || '';
       dom.dayCurrent.setAttribute(
         'aria-label',
@@ -2929,10 +2958,9 @@
     updateFilterCount();
     renderDayNavigation();
     const sequence = state.photosSequence + 1;
-    await loadPhotos({ reset: true });
-    if (state.photosSequence === sequence && state.captureDay === day) {
-      scrollToGalleryStart();
-    }
+    await loadPhotos({ reset: true, onFirstPage: () => {
+      if (state.photosSequence === sequence && state.captureDay === day) scrollToGalleryStart();
+    } });
   }
 
   async function resetCaptureDay() {
@@ -2945,10 +2973,9 @@
     updateFilterCount();
     renderDayNavigation();
     const sequence = state.photosSequence + 1;
-    await loadPhotos({ reset: true });
-    if (state.photosSequence === sequence && !state.captureDay) {
-      scrollToGalleryStart();
-    }
+    await loadPhotos({ reset: true, onFirstPage: () => {
+      if (state.photosSequence === sequence && !state.captureDay) scrollToGalleryStart();
+    } });
   }
 
   async function loadQualityCatalogueCount() {
@@ -4826,17 +4853,11 @@
     dom.dayPrevious?.addEventListener('click', () => selectCaptureDay(dom.dayPrevious.dataset.day));
     dom.dayNext?.addEventListener('click', () => selectCaptureDay(dom.dayNext.dataset.day));
     dom.dayClear?.addEventListener('click', resetCaptureDay);
-    dom.dayCurrent?.addEventListener('change', () => {
-      const day = dom.dayCurrent.value;
-      if (day === state.captureDay) return;
-      if (isValidCaptureDay(day) && state.photoDays.includes(day)) {
-        void selectCaptureDay(day);
-      } else {
-        dom.dayCurrent.value = state.captureDay || visibleCaptureDay() || '';
-        if (day && dom.dayStatus) {
-          dom.dayStatus.textContent = 'Aucun média pour cette date dans les filtres actuels. Choisissez un autre jour.';
-        }
-      }
+    state.captureCalendar = window.LumenCalendar.mountCaptureCalendar({
+      trigger: dom.dayCurrent,
+      getDays: () => state.photoDays,
+      getAnchor: () => state.captureDay || visibleCaptureDay(),
+      onApply: (day) => { void selectCaptureDay(day); },
     });
     dom.gallery.addEventListener('focusin', onGalleryFocusIn);
     dom.gallery.addEventListener('focusout', onGalleryFocusOut);

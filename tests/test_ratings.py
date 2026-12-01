@@ -182,8 +182,9 @@ def test_rating_patch_returns_full_item_and_persists_photo_and_video_across_reop
         assert body["rating"] == rating
         assert body["media_type"] == row["media_type"]
         assert body["camera"] == row["camera"]
-        assert body["thumb_url"] == f"/api/photos/{row['id']}/thumb"
-        assert body["preview_url"] == f"/api/photos/{row['id']}/preview"
+        version = f"{row['mtime_ns']}-{row['size']}"
+        assert body["thumb_url"] == f"/api/photos/{row['id']}/thumb?v={version}"
+        assert body["preview_url"] == f"/api/photos/{row['id']}/preview?v={version}"
         assert body["download_url"] == f"/api/photos/{row['id']}/download"
         if row["media_type"] == "video":
             assert body["stream_url"] == f"/api/photos/{row['id']}/stream"

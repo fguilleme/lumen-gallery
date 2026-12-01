@@ -110,7 +110,9 @@ The scanner rejects paths escaping configured roots through symlinks. Uploads re
 
 ## Bounded image retention and capture-day navigation
 
-The gallery retains full image resources and controls only for visible pages and their neighbors (24 entries per page). Distant media become lightweight, height-preserving placeholders; their image sources and controls are released. Scrolling back restores them on demand without changing the grid height. Browsed item metadata remains available for viewer navigation: this bounds active image resources, not every internal browser cache or all process memory.
+The gallery retains full image resources and controls only for visible pages and their neighbors (24 entries per page). Distant media become lightweight, height-preserving placeholders; their image sources and controls are released. Scrolling back restores them on demand without changing the grid height. Large groups publish their first page before fetching later metadata pages in the background. Image requests are independent: a slow thumbnail does not block other media or the calendar, and an existing grid remains visible while replacement results arrive. Browsed item metadata remains available for viewer navigation: this bounds active image resources, not every internal browser cache or all process memory.
+
+Tap the central date to open the LUMEN calendar. Days containing media are bold; empty days are disabled. Pick a day, then confirm with **OK**; changing the draft or cancelling does not reload the gallery.
 
 The sticky **Jour précédent / Jour suivant** bar jumps to the start of the previous or next nonempty capture day while preserving filters and sorting. Empty days are skipped; previous means chronologically earlier, even under descending date order. **Tous les jours** clears only the exact-day restriction. **Charger la suite** remains available for ordinary pagination, and the original date-range bounds stay in force.
 

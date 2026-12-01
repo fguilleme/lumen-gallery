@@ -128,6 +128,21 @@ def _public_number(value: Any) -> Any:
     return value
 
 
+def _media_version(row: dict[str, Any]) -> str:
+    """Return the exact catalogue source signature used by derivative caches."""
+    return f"{int(row['mtime_ns'])}-{int(row['size'])}"
+
+
+def _media_url(photo_id: int, kind: str, row: dict[str, Any]) -> str:
+    return f"/api/photos/{photo_id}/{kind}?v={_media_version(row)}"
+
+
+def _media_cache_headers(row: dict[str, Any], requested_version: str | None) -> dict[str, str]:
+    if requested_version == _media_version(row):
+        return {"Cache-Control": "private, max-age=86400, immutable"}
+    return {"Cache-Control": "private, no-cache, must-revalidate"}
+
+
 def _item(row: dict[str, Any]) -> dict[str, Any]:
     photo_id = int(row["id"])
     media_type = str(row.get("media_type") or "photo")
@@ -156,8 +171,8 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
         "width": row["width"],
         "height": row["height"],
         "size": int(row["size"]),
-        "thumb_url": f"/api/photos/{photo_id}/thumb",
-        "preview_url": f"/api/photos/{photo_id}/preview",
+        "thumb_url": _media_url(photo_id, "thumb", row),
+        "preview_url": _media_url(photo_id, "preview", row),
         "download_url": f"/api/photos/{photo_id}/download",
         "stream_url": f"/api/photos/{photo_id}/stream" if media_type == "video" else None,
     }
@@ -545,15 +560,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         offset: int,
         limit: int,
         all_members: bool = False,
+        projection: str = "full",
     ) -> tuple[list[dict[str, Any]], int, int | None]:
         unpaged = all_members or bool(similarity)
-        rows, total = database.list_photos(
+        list_kwargs: dict[str, Any] = {
             **filters,
-            capture_day=capture_day,
-            sort=sort,
-            offset=0 if unpaged else offset,
-            limit=1000000000 if unpaged else limit,
-        )
+            "capture_day": capture_day,
+            "sort": sort,
+            "offset": 0 if unpaged else offset,
+            "limit": 1000000000 if unpaged else limit,
+        }
+        if projection != "full":
+            list_kwargs["projection"] = projection
+        rows, total = database.list_photos(**list_kwargs)
         if similarity == "quality":
             annotated = quality_manager.annotate_and_sort(rows, quality_sensitivity)
             flagged = [row for row in annotated if row.get("quality_flags")]
@@ -792,6 +811,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rating_min=rating_min,
             deletion_status=deletion_status,
         )
+        if similarity is None:
+            days, total = database.photo_day_counts(**filters)
+            return {"days": days, "total": total}
+
         rows, _catalogue_total, _quality_media_total = _query_rows(
             filters=filters,
             capture_day=None,
@@ -802,6 +825,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             offset=offset,
             limit=limit,
             all_members=True,
+            projection="days",
         )
         days, total = _photo_day_counts(rows)
         return {"days": days, "total": total}
@@ -852,7 +876,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _item(row)
 
     @app.get("/api/photos/{photo_id}/thumb")
-    def thumbnail(photo_id: int, _: None = Depends(require_session)) -> FileResponse:
+    def thumbnail(
+        photo_id: int,
+        v: str | None = Query(None),
+        _: None = Depends(require_session),
+    ) -> FileResponse:
         row = get_photo(photo_id)
         try:
             path = media.jpeg("thumb", row)
@@ -860,10 +888,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except (MediaNotFound, OSError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="Thumbnail unavailable") from exc
-        return FileResponse(path, media_type="image/jpeg")
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers=_media_cache_headers(row, v),
+        )
 
     @app.get("/api/photos/{photo_id}/preview")
-    def preview(photo_id: int, _: None = Depends(require_session)) -> FileResponse:
+    def preview(
+        photo_id: int,
+        v: str | None = Query(None),
+        _: None = Depends(require_session),
+    ) -> FileResponse:
         row = get_photo(photo_id)
         try:
             path = media.jpeg("preview", row)
@@ -871,7 +907,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except (MediaNotFound, OSError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="Preview unavailable") from exc
-        return FileResponse(path, media_type="image/jpeg")
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers=_media_cache_headers(row, v),
+        )
 
     @app.get("/api/photos/{photo_id}/stream")
     def stream(photo_id: int, request: Request, _: None = Depends(require_session)) -> Response:
